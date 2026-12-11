@@ -4,7 +4,7 @@ type: bug
 priority: low
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -33,17 +33,28 @@ that the PID in the file still matches the dead PID immediately before removing 
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: Race between killSession removal and concurrent recorder start; the correct locking discipline (lock-protected check-and-remove vs centralizing cleanup) is a design choice.
+- Complexity: low
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 1-2 (core/cmd/perfmonger/record.go; a Go test in core/cmd/perfmonger/)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: still valid. killSession (record.go:153-186) removes the session file without the flock after its liveness check. getRunningSessionPID (record.go:229-263) takes the flock but does not re-read the PID inside it, so the same race exists there. The two old options collapse into one helper that locks, re-reads and removes only a still-dead matching PID, using the same lockFilePath() as WriteSessionFile, so no design choice is left. Worktree rather than in-place because it is lock-handling code with a new test.
 
 ## Implementation Notes
 
-killSession() performs a dead-process check and then removes the session file without holding any lock. A concurrent `perfmonger record --background` can read the still-existing PID file, clean it up itself, start a new recorder and write a fresh PID file — which killSession's later Remove then deletes, orphaning the new recorder.
+Re-verified 2026-12-11. The race is still present in `core/cmd/perfmonger/record.go`:
+- `killSession` (~lines 153-186): after the final `syscall.Kill(pid, 0)` liveness check it calls `os.Remove(sf)` with no lock held.
+- `getRunningSessionPID` (~lines 229-263): it takes the flock but removes the file without re-reading the PID inside the lock. A recorder that started in between via `recorder.WriteSessionFile` (recorder.go:428) would have its fresh file deleted.
 
-Approaches:
-- Option A (recommended): Lock-protected check-and-remove in killSession. Acquire the same flock used by WriteSessionFile/RemoveSessionFile; inside the lock re-read the PID file, verify it still matches the target PID and the process is still dead, then remove. Mirrors the atomic pattern already used elsewhere.
-- Option B: Centralize the dead-process cleanup logic into a shared function called from both getRunningSessionPID and killSession.
+Resolved approach (mechanical; the earlier Options A and B collapse into one change):
+1. Add a helper in record.go, for example `removeStaleSessionFile(deadPID int)`:
+   - Open `lockFilePath()` with `O_RDONLY|O_CREAT` and take `LOCK_EX`, as `getRunningSessionPID` does today.
+   - Re-read the session file inside the lock. If it is missing or its trimmed content does not parse to `deadPID`, do nothing.
+   - If it still holds `deadPID` and `syscall.Kill(deadPID, 0) != nil`, call `os.Remove`.
+   - Release the lock and close the fd with defer.
+   - If the lock cannot be opened, skip the removal rather than removing without the lock; the next call handles a stale file.
+2. Replace the unlocked `os.Remove(sf)` in `killSession` with the helper.
+3. Replace the inline lock-and-remove block in `getRunningSessionPID` with the same helper.
+4. Go unit test using a temp dir (not the real `/tmp` session file): a file with a dead PID is removed; a file with a different live PID survives a call with the dead PID.
 
-Decision point: whether re-validation inside the lock is sufficient, or a separate check-and-remove helper is preferred.
+Out of scope: `recorder.RemoveSessionFile` (recorder.go:458) also removes unconditionally, but only at recorder exit.

@@ -4,7 +4,7 @@ type: bug
 priority: medium
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -36,18 +36,23 @@ once the UI is torn down.
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: The background ticker goroutine loops forever and keeps calling g.Update after MainLoop exits, leaking goroutines. Fix needs a choice of signaling mechanism (stop channel vs context vs atomic flag).
+- Complexity: low
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 1 (core/cmd/perfmonger-core/viewer/viewer.go)
+- Fix strategy: in-place
+- Notes: Re-triaged 2026-12-11: still valid, and viewer.go has not changed since the single-binary migration. The goroutine at viewer.go:25-30 never exits. gocui v0.4.0 `Gui.Update` spawns a sender on the 20-slot `userEvents` channel, which nobody drains after MainLoop returns. A stop channel, a context and an atomic flag all behave the same from outside, and the repo already uses stop channels (#0014, #0027), so the signalling choice needs no user decision. About 6 lines.
 
 ## Implementation Notes
 
-A `go func(){ for { time.Sleep(1s); g.Update(layout) } }()` never terminates after MainLoop returns; inner goroutines block on the no-longer-read userEvents channel.
+Status (2026-12-11): the ticket still applies. The goroutine is at viewer.go:25-30 and `defer g.Close()` is at viewer.go:19. gocui v0.4.0 `Gui.Update` spawns a goroutine that sends on the 20-slot `userEvents` channel, and nothing reads that channel after MainLoop exits.
 
-Options:
-- Option A (recommended): a stopCh closed after MainLoop returns; the goroutine selects on it and returns.
-- Option B: context.Context + cancel() after MainLoop; composable.
-- Option C: atomic flag checked in the loop (less idiomatic, possible race).
+Decision: use a stop channel (the previous Option A). This follows the repo precedent (#0014, #0027), and external behavior is identical for a channel, a context or an atomic flag.
 
-Open questions: project preference for channels vs context; whether Run() must be reusable across multiple invocations; whether to join the goroutine explicitly or best-effort close.
+Plan (only viewer.go changes):
+- Create `done := make(chan struct{})` before starting the goroutine.
+- Rewrite the goroutine with `t := time.NewTicker(time.Second); defer t.Stop()` and loop on `select { case <-done: return; case <-t.C: g.Update(layout) }`.
+- Register `defer close(done)` after `defer g.Close()`, so it runs first (LIFO) and stops the goroutine before the UI closes. This also covers the `log.Panicln` path.
+- Joining the goroutine with a WaitGroup is optional. At most one already-spawned `Update` sender may stay blocked; that is bounded and harmless.
+
+Verification: `go build ./...` and `go vet`. gocui needs a TTY, so a goroutine-count test is optional and manual verification is acceptable.

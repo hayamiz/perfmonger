@@ -4,7 +4,7 @@ type: bug
 priority: medium
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -34,15 +34,34 @@ panics/Inf tickets, which are the failures most likely to be masked here.
 - Complexity: medium
 - Mechanical fix: no
 - Requires user decision: yes
-- Notes: Errors from the four Get*Usage helpers are discarded. The fix needs a strategy decision: fail-hard vs accumulate-and-report vs warn-to-stderr, which affects partial output and the pager integration.
+- Affected files: 2-3 (core/cmd/perfmonger-core/summarizer/summarizer.go, summarizer_test.go; possibly core/internal/perfmonger/usage.go and tests/test_summary.py)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: still valid; summarizer.go:176-199 still chains the four Get*Usage errors into one `err` and discards it. The earlier fail-hard recommendation would regress ordinary inputs: a one-record log (interval 0) makes GetInterruptUsage, GetDiskUsage1 and GetNetUsage return "negative/non-positive interval", and present-but-empty sections (containers, a --disk-only filter matching nothing) return "no entries". Separating genuine failures from benign no-data cases is a behavior decision.
 
 ## Implementation Notes
 
-Four calls (GetCpuUsage, GetInterruptUsage, GetDiskUsage1, GetNetUsage) assign to the same `err` without checking between calls, and the accumulated err is explicitly discarded ("preserve existing behavior"). Callers get partial output with no indication of failure.
+Status as of 2026-12-11: still valid. In `RunDirect` (core/cmd/perfmonger-core/summarizer/summarizer.go:176-199), the calls to `GetCpuUsage`, `GetInterruptUsage`, `GetDiskUsage1` and `GetNetUsage` assign to one `err`, then `_ = err`. #0045-#0047 added guards inside `GetInterruptUsage` but did not touch this flow. #0022 (writeJSON returns its error) is a precedent for returning errors from this file.
+
+Errors each helper can still return (core/internal/perfmonger/usage.go):
+- `GetCpuUsage` (L185): only "uptime difference is negative" (L159). A zero uptime diff yields zeros (L144-157). Genuine anomaly only; does not occur in normal input, including one-record logs.
+- `GetInterruptUsage` (L218): "No interrupt stat entries" (L220), "negative interval" (L225, includes interval == 0), "Intr stat format changed" (L246, L252).
+- `GetDiskUsage1` (L372): "negative interval" (L378, includes 0) and "no DiskEntry" (L382). `ReadDiskStats` creates `record.Disk` even when the filter leaves no entries.
+- `GetNetUsage` (L474): "no entries" (L476, only when both sides are empty) and "Non-positive interval" (L483, includes 0).
+
+Normal inputs that hit these errors:
+- A one-record log (covered by `TestRunDirectOneRecordInterval`) has first == last record, so the interval is 0; with Interrupt, Disk or Net data present, three helpers return errors.
+- A present but empty section (container without interrupts or disks) returns the "no entries" errors. Net recording is off by default, so this mostly affects Disk and Interrupt.
+- Strict fail-hard (the old Option 1) would turn these working summaries into failures, and `perfmonger summary` would exit non-zero. The old "recommended" label on Option 1 no longer holds.
 
 Options:
-- Option 1 (fail-hard, recommended): return the error as soon as any helper fails; the pager caller surfaces it. Safest/simplest; a single helper failure aborts the whole summary.
-- Option 2 (accumulate-and-report): collect non-nil errors, set the corresponding usage pointers to nil, and either log to stderr or encode under an "errors" JSON key; return nil so output still renders. Changes output structure.
-- Option 3 (warn-to-stderr per function): log each error and continue; warnings may be lost in the pager context.
+1. Fail-hard on every error. Simple and consistent with #0022, but regresses the cases above.
+2. Fail-hard on genuine errors only (negative CPU uptime, "format changed", negative interval between distinct records); treat empty sections and an interval of 0 in a one-record log as "no data" and omit that section as today. Needs a guard in the summarizer or sentinel errors from usage.go (for example `ErrNoData`, checked with `errors.Is`). Most behavior-preserving.
+3. Warn per helper on stderr and continue with a nil usage pointer. No regressions, but noisy for benign cases unless filtered as in Option 2; the pager may hide the warnings.
+4. Accumulate errors into an "errors" JSON key. Changes the output schema; not recommended without an explicit request.
 
-Coordination: related to interrupt panic/Inf tickets (#0045/#0046/#0047) which may inform the strategy. Decision point: fail-hard vs partial output.
+If Option 2 is chosen: check `err` right after each call; return `fmt.Errorf("cpu usage: %w", err)` (and similar) for genuine errors and drop `_ = err`; skip benign cases (`fst_record.Time.Equal(lst_record.Time)` or empty sections). Tests in summarizer_test.go: a one-record log with Disk/Interrupt/Net data still succeeds (extend `writeOneRecordLog`); a two-record log with reversed times returns an error; an empty-Disk log succeeds with no "disk" key. Run `go test ./...` and tests/test_summary.py.
+
+Decision points for the user:
+- Fail-hard on all errors, only on genuine ones, or warn and continue?
+- Is a non-zero exit for a damaged log acceptable, given that summaries are best-effort today?
+- Signal benign "no data" with sentinel errors in usage.go, or filter in the summarizer?

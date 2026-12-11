@@ -4,7 +4,7 @@ type: test
 priority: medium
 status: open
 created: 2026-08-05
-updated: 2026-08-08
+updated: 2026-12-11
 ---
 
 
@@ -179,3 +179,41 @@ setup shared with #0057's `tools/gpu-smoke.sh`.
   hand-authored stub and swap in the captured fixtures once this lands.
 - Reuse the same ephemeral cloud GPU instance as the #0057 Tier 2 smoke test to
   avoid provisioning twice.
+
+## Triage
+
+- Complexity: low
+- Mechanical fix: no
+- Requires user decision: yes
+- Affected files: ~6-10 (spec/data/gpu/*.csv, *_version.txt, *_interval-probe.txt; possibly tools/capture-nvidia-smi-fixtures.sh; a note in #0057)
+- Fix strategy: worktree
+- Notes: First triage 2026-12-11. Commit 48d4d9b added tools/capture-nvidia-smi-fixtures.sh, which automates Procedure steps 3-7 and carries a runbook for steps 1, 2 and 9. Still missing: the fixtures, the measured minimum `-l` interval and the multi-GPU/MIG captures. All of them need a run on real NVIDIA hardware that this GPU-less devcontainer cannot provide, so the user has to provision a paid cloud GPU and run the script. Recommend marking the ticket `blocked` until the capture exists. #0057 can proceed meanwhile against a provisional hand-authored stub.
+
+## Implementation Notes
+
+**Already done (commit 48d4d9b):** `tools/capture-nvidia-smi-fixtures.sh` automates Procedure steps 3-7.
+- It uses the canonical Tier 1 `--query-gpu` string in both format variants.
+- It captures four scenarios: idle, with-header, na-sample (it appends `fan.speed` to force `[N/A]`) and streaming (`-lms 250`, 30 s).
+- It writes a version stamp and an interval probe at 50, 100, 250 and 500 ms and 1 s, with median deltas.
+- Outputs are named `spec/data/gpu/nvidia-smi_<driver>_<scenario>.csv`. An optional `--load` starts a torch load generator.
+- The script header holds the runbook for steps 1, 2 and 9.
+
+**Not done:**
+- `spec/data/gpu/` does not exist and no fixtures are committed. (`tests/stubs/` belongs to #0057.)
+- The minimum `-l` interval has not been measured, recorded or handed back to #0057.
+- No multi-GPU or MIG capture exists, and the script has no code for them. Procedure step 5 expects `multi-gpu.csv` / `mig.csv`, so they need a manual copy or a `--scenario-suffix` option.
+
+**Only the user can do:**
+1. Provision a GPU instance (default: AWS g4dn.xlarge with a Deep Learning AMI).
+2. Run `tools/capture-nvidia-smi-fixtures.sh --load` on it.
+3. Optionally repeat on a second driver version and on a multi-GPU or MIG instance.
+4. Copy `spec/data/gpu/` back, commit it, and tear the instance down (step 9).
+
+**Decision points:**
+- Instance and driver set. A single T4 is the minimum. A second driver and multi-GPU/MIG cost extra and could become a follow-up ticket.
+- Whether `fan.speed` really reads `[N/A]` on the chosen GPU. If it does not, pick another field (a `--na-field` fallback could be added).
+- Whether the `[N/A]` sample should use the canonical query or the extended one. The script currently adds a column, so #0057's parser would also need a test against that extra-column shape.
+
+**Offline work an agent can still do (optional, small):** run `bash -n` and `shellcheck` on the script, add a how-to-run note, add a `--na-field` fallback, and keep the script's `QUERY` in sync with #0057 once #0057 fixes its invocation.
+
+**After the user's capture** the rest is mechanical: commit the CSVs, write the interval-floor result into #0057's Implementation Notes, and resolve this ticket.

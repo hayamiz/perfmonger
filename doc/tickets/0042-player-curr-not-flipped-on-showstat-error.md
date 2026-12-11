@@ -4,7 +4,7 @@ type: bug
 priority: high
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -35,18 +35,42 @@ verifies later deltas reference the correct previous record.
 
 ## Triage
 
-- Complexity: high
+- Complexity: medium
 - Mechanical fix: no
 - Requires user decision: yes
-- Notes: On showStat error the code `continue`s without flipping the ping-pong index, so all later records compute deltas against stale prev_rec. Fix needs a decision on whether failed records are skipped or output, and careful testing.
+- Affected files: 2 (core/cmd/perfmonger-core/player/player.go, player_test.go)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: the code site remains (error branch player.go:295-299 `continue`s before the flip at :315), but the ticket's premise is wrong. Without the flip the next decode overwrites the failed slot, so prev_rec is still the last successfully emitted record, not one from two intervals back; deltas use real timestamps, so they are correct over a longer interval. Flipping would make the failed record the next baseline, which helps after a permanent format change but hurts after a single bad record. Which errors should re-baseline is a behavior choice; consider retitling the ticket.
 
 ## Implementation Notes
 
-The decode loop flips `curr ^= 1` only after successful output. When showStat fails it calls printer.Reset() and continue, skipping the flip, so prev_rec points two intervals back and all subsequent deltas are corrupted silently.
+Re-verified 2026-12-11. Decode loop at player.go:284-316; the error branch is at :295-299; the flip is at :315. The earlier claim that "prev_rec points two intervals back" is incorrect.
 
-Options:
-- Option A (minimal): add `curr ^= 1` before the continue. Single line; keeps buffer consistent. Side effect: records that fail showStat are skipped from output.
-- Option B: restructure the loop so the flip always happens after processing a record regardless of output success. Clearer semantics, more restructuring.
-- Option C: replace ping-pong with an explicit struct/circular buffer. Larger refactor.
+**Actual behavior today.** With `curr = c`, `prev_rec = &records[c^1]` (the last good record) and `cur_rec = &records[c]`. On a showStat error the loop `continue`s without flipping, the next iteration decodes into slot `c` again (overwriting the failed record), and `prev_rec` is still the last good one. So:
+- The failed record is dropped from output (current behavior, not in question).
+- The next record's deltas are computed against the last good record. Rates divide by real timestamp differences, so they are correct over a longer interval. One output line is missing.
+- Nothing is corrupted.
 
-Couples with #0020: if showStat fails, should the tool report failure or silently skip? Needs a test that injects a showStat error mid-stream and verifies subsequent deltas.
+**Which conditions make showStat return an error** (from core/internal/perfmonger/usage.go; they are per-pair, and some are persistent):
+- CPU: "uptime difference is negative" (usage.go:159). Recurs only if the counter went backwards.
+- Interrupt: "Intr stat format changed" (usage.go:246/252) and "No interrupt stat entries" (:220). Persistent: if the IRQ set changes mid-recording, every later record fails against the old baseline.
+- Disk: "negative interval" (:378) and "no DiskEntry" (:382).
+- Net: "no entries" (:476) and "Non-positive interval" (:483).
+- Mem: nil check only (:583); showMemStat is already guarded.
+- Consequence: under the flip semantics a single bad record (for example a clock step) fails twice, once as cur and once as prev. Under the current no-flip semantics a permanent change (IRQ set, disk list) fails for the rest of the log, because the baseline never advances.
+
+**Options**
+- A. Flip before `continue`: re-baseline on the failed record. Recovers from permanent format changes after one dropped record, but a single bad-timestamp record becomes the next baseline and can produce a bogus or failing delta.
+- B. Keep the current behavior, add a test and a comment. Robust against one bad record, but a permanent mismatch makes the rest of the log unplayable, with only "skip by err" per record.
+- C. Hybrid: flip only for format-change errors, or retry with the failed record as baseline once the old baseline also fails. Needs typed or sentinel errors from usage.go.
+- D. Circular buffer: unnecessary.
+
+**Coupling.** #0020 (does the run report failure?) and #0044 (unexpected-EOF panic) touch the same loop. Decide #0020 first or together. #0043 (package-level init_rec) is orthogonal but lives in the same function.
+
+**Test plan.** player_test.go has no loop-level test. Build a synthetic .pgr with records r1, r2 (bad: backwards timestamp or IRQ format change), r3, r4 and assert which record each emitted delta is computed against. This needs a seam (extract the loop body, or drive RunWithOption on a temp file and capture stdout).
+
+**Decision points for the user**
+1. Should a failed record become the baseline for the next one (flip), or should the last good record stay the baseline (current)?
+2. Should persistent errors ("format changed") re-baseline?
+3. Should the tool exit non-zero or report a count of skipped records (#0020), or keep skipping with a stderr note?
+Recommendation: keep the last-good baseline for timestamp and counter errors, re-baseline on "format changed" (Option C), and retitle the ticket to describe the real behavior.

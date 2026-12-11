@@ -4,7 +4,7 @@ type: bug
 priority: medium
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -34,15 +34,30 @@ trailer checksum is verified.
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: gzip.Reader is never closed, skipping CRC validation and leaking state. Fix requires changing NewPerfmongerLogReader to return io.ReadCloser (breaking change) and deferring Close() at all three call sites. Coordinate with #0018.
+- Complexity: low
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 4 (core/internal/perfmonger/utils.go; core/cmd/perfmonger-core/{player/player.go,summarizer/summarizer.go,plotformatter/plotformatter.go}; optionally a regression test)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: the code is unchanged, but the ticket's main premise is wrong. In Go's compress/gzip, Reader.Read verifies the CRC32/size trailer when it reaches EOF and returns ErrChecksum; Close() only releases the decompressor. All three callers decode until io.EOF, so a corrupted trailer already surfaces as an error. Only Close hygiene and a regression test remain, best folded into #0018's signature change. Alternatively close as not-a-bug and keep only the Close() call inside #0018.
 
 ## Implementation Notes
 
-gzip.NewReader's closer is never called, skipping gzip trailer (CRC32) validation and leaking the internal bufio state.
+**Re-triage 2026-12-11: the ticket's premise is inaccurate.**
 
-Approach: change NewPerfmongerLogReader to return io.ReadCloser (wrap the plain bufio.Reader in a no-op closer when uncompressed; return the gzip.Reader directly when compressed). Add `defer input_reader.Close()` at all call sites (player.go, summarizer.go, plotformatter.go).
+Verified against the Go stdlib (`$(go env GOROOT)/src/compress/gzip/gunzip.go`):
+- `Reader.Read` checks the trailer at EOF and returns `ErrChecksum` if the digest or size mismatches.
+- `Reader.Close()` only calls `z.decompressor.Close()`. It validates nothing and does not close the underlying reader. Its doc says the stream must be read to EOF for the checksum to be verified.
+- player.go (~241-290), summarizer.go (~104-135) and plotformatter.go (~295-325) wrap the reader in `gob.NewDecoder` and decode until `io.EOF`. Reaching the gzip EOF triggers the trailer check, so corruption already comes back as a non-EOF error, which every call site treats as fatal.
 
-COORDINATE WITH #0018: both tickets change the NewPerfmongerLogReader return type and should be fixed together. Breaking API change but necessary for correctness.
+Residual gaps:
+1. `Close()` is never called, so the `flate` decompressor state is not released. The impact is negligible for short-lived CLI processes.
+2. No test pins the behavior that a gzip file with a bad trailer produces an error.
+
+Recommended plan (fold into #0018):
+- `NewPerfmongerLogReader` returns `(io.ReadCloser, error)`: `io.NopCloser` around the `bufio.Reader` for plain input, the `*gzip.Reader` for gzip input.
+- `defer r.Close()` at the three call sites.
+- Add a test that writes a gzip gob stream, corrupts the trailer (CRC or ISIZE), and asserts that decoding yields an error, not `io.EOF`.
+- Alternative: close this ticket as "premise incorrect" and keep only the Close() call inside #0018. Either way the code design is the same.
+
+Do not describe the fix as "enabling checksum validation"; it is already enabled via Read.

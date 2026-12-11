@@ -4,7 +4,7 @@ type: bug
 priority: low
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -34,18 +34,26 @@ failures.
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: readFile unconditionally appends every error to f.errors, marking expected-missing files (e.g. /etc/redhat-release on Debian) as failures. Multiple reasonable error-classification approaches exist.
+- Complexity: low
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 1-2 (core/cmd/perfmonger/fingerprint.go; optionally a Go unit test in core/cmd/perfmonger/)
+- Fix strategy: in-place
+- Notes: Re-triaged 2026-12-11: still valid; #0031/#0032 did not touch readFile (fingerprint.go:120-127). All 7 call sites read best-effort files and already ignore a failed read (`if content, err := f.readFile(..); err == nil`), so no file is required. One rule inside readFile settles every site: do not append NotExist or Permission errors to f.errors, keep appending anything else. Note that runCommand (since #0031) causes the same spurious "failed" for absent commands such as lsb_release; that is a separate follow-up.
 
 ## Implementation Notes
 
-readFile appends all errors to f.errors before returning; callers that probe optional files inflate the error count, and since pass/fail keys off that count, normal conditions report as failures.
+Re-verified 2026-12-11. Line numbers drifted: the ticket's 153/165/304 are now call sites at 156, 168 and 307. #0031 and #0032 did not change `readFile`; they only set the precedent that `f.errors` holds failures worth surfacing.
 
-Options:
-- Option 1 (recommended): readFile returns the error without appending; callers explicitly append only truly-unexpected failures.
-- Option 2: add a readFileOptional() variant treating os.IsNotExist (and expected permission errors) as non-errors.
-- Option 3: pass an "expected" flag/list to readFile; only unexpected errors are appended.
+Call-site classification. All 7 `readFile` call sites are optional, and none is required:
+- :156, `/proc/{cpuinfo,meminfo,mdstat,mounts,interrupts,diskstats,partitions,ioports,version,cmdline,filesystems,swaps}`. `mdstat` is absent without the md module; `ioports` is absent or restricted in containers and VMs.
+- :168, `/proc/sys/fs/*`. Some entries are EACCES for non-root, and the caller already writes a "permission denied" placeholder.
+- :197, cpufreq `scaling_*`. Often absent in VMs and containers; `scaling_cur_freq` is often unreadable for non-root.
+- :261, `/sys/block/<dev>/{size,queue/scheduler,queue/rotational,queue/hw_sector_size}`. Absent for some dm, md, zram, nvme and virtio devices.
+- :307, `/etc/{debian_version,redhat-release,os-release}`. Each distro lacks the others' file.
 
-Decision points: which files are optional vs required; should callers or readFile decide; how to treat expected permission errors (e.g. /proc/sys/fs).
+Chosen approach (no caller changes): keep the single `readFile` signature. Do not append errors matching `errors.Is(err, fs.ErrNotExist)` or `errors.Is(err, fs.ErrPermission)` to `f.errors`; still append anything else (EIO, EISDIR, ...). Callers still receive the error and keep their `err == nil` handling. A per-call expected list or a separate optional variant would add API for no benefit, since there are no required files.
+
+Tests: a Go unit test where a missing path and an unreadable temp file leave `len(f.errors)` at 0, while reading a directory (EISDIR) is still recorded. Run tests/test_fingerprint.py.
+
+Related, out of scope: since #0031, `runCommand` appends to `f.errors` for commands that are merely absent on common systems (`lsb_release` in saveDistroInfo :298, `numactl`, `lspci`, `fdisk` as non-root, `lsblk`). So "Saving distro info" can still be marked failed after this fix. Consider a follow-up ticket to treat `exec.ErrNotFound` as non-fatal.

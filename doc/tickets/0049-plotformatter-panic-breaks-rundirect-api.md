@@ -4,7 +4,7 @@ type: bug
 priority: high
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -33,10 +33,25 @@ violations.
 ## Triage
 
 - Complexity: medium
-- Mechanical fix: no
+- Mechanical fix: yes
 - Requires user decision: no
-- Notes: runPlotFormat uses panic() in ~10 places but RunDirect is a public API returning (*PlotMeta, error). Conversion is mechanical but systematic across the function; flagged no because it's a larger coordinated refactor (basis for #0050/#0052).
+- Affected files: 2 (core/cmd/perfmonger-core/plotformatter/plotformatter.go, plotformatter_test.go; optionally tests/test_plot.py)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: still valid; none of the panics were converted (#0051-#0053 touched close, flush and nil-Cpu only). runPlotFormat has 10 panics (plotformatter.go:341-503) and its three make*DatTmpFile helpers 3 more (:217, :231, :246). RunDirect (:257) and plot.go:276 already use the (*PlotMeta, error) contract, and #0062 converted the recorder the same way, so the conversion is mechanical. Best landed together with #0050.
 
 ## Implementation Notes
 
-Replace all panic(err)/panic(msg) calls in runPlotFormat with `return nil, fmt.Errorf(...)` wrapping the original error (%w) plus context (os.Create CPU/Mem/Disk files, gob decode, GetDiskUsage1, missing disk device, GetCpuUsage, missing disk_dat, ReadFile of temp files). Verify: malformed log → error not panic; read-only output dir → error; plot command exits non-zero and reports the error. Coordinates with #0050 (cleanup on error path) and #0052 (flush errors).
+Re-verified 2026-12-11. No panic has been converted yet; line numbers have shifted.
+
+Remaining panics:
+- `runPlotFormat` (10): :341 `os.Create(opt.CpuFile)`, :351 `os.Create(opt.MemFile)`, :364 `dec.Decode`, :372 `ss.GetDiskUsage1`, :389 "device not found", :430 `ss.GetCpuUsage`, :470 `os.Create(opt.DiskFile)`, :478 `panic(dev.Name)` (missing disk_dat), :483 `ioutil.ReadFile` of the disk tmp file, :503 `ioutil.ReadFile` of the cpu tmp file.
+- Helpers called by `runPlotFormat` (3): `makeDiskDatTmpFile` :217, `makeMemDatTmpFile` :231, `makeCpuDatTmpFile` :246.
+- `parseArgs` :101 is CLI-only and out of scope (optional).
+
+Plan:
+1. Change the three `make*DatTmpFile` helpers to return `(*T, error)`, wrapping with `%w` and context (for example `fmt.Errorf("failed to create temp file for disk %q: %w", dname, err)`). Update call sites and tests.
+2. In `runPlotFormat`, replace each panic with `return nil, fmt.Errorf("<context>: %w", err)`. For "device not found" and missing `disk_dat` there is no underlying error; use a plain `fmt.Errorf` message. Follow the #0062 recorder wording.
+3. Fold in #0050: register a deferred `os.Remove(path)` next to the existing `defer closeTmpFile(...)` at creation time. Keep close-exactly-once (#0051) intact.
+4. Tests in plotformatter_test.go: a truncated or garbage log makes `RunDirect` return an error, not panic; an unwritable output path (CpuFile in a nonexistent directory) returns an error; optionally no `perfmonger-*` temp files remain after an error. Optionally a pytest case in tests/test_plot.py that `perfmonger plot` on corrupt input exits non-zero and prints `[ERROR]`.
+
+Do not recover() the panics inside `RunDirect` instead of converting them; that only masks the problem.

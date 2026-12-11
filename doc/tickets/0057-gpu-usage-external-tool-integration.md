@@ -4,7 +4,7 @@ type: feature
 priority: medium
 status: open
 created: 2026-06-27
-updated: 2026-08-05
+updated: 2026-12-11
 ---
 
 
@@ -147,8 +147,10 @@ separate ticket once the shape is agreed.
 
 - Complexity: high
 - Mechanical fix: no
-- Requires user decision: yes
-- Notes: Design-phase ticket: choose integration mechanism (streaming child vs NVML cgo vs per-sample fork), the metric set, decoupling from the main loop, and .pgr format/back-compat before implementing.
+- Requires user decision: no
+- Affected files: ~14-18 (new core/cmd/perfmonger-core/recorder/gpu.go; recorder.go; core/internal/perfmonger/perfmonger.go; core/cmd/perfmonger/{record.go,play.go,plot.go,live.go}; plotformatter; viewer; tests/stubs/nvidia-smi; tests/test_gpu.py; tests/conftest.py; Go unit tests; tools/gpu-smoke.sh; README)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: nothing implemented yet; only tools/capture-nvidia-smi-fixtures.sh (48d4d9b, for #0066) exists. The 2026-08-05 final decisions fix the design (streaming nvidia-smi child, Tier 1 metrics, opt-in --nvidia-gpu that fails startup without nvidia-smi, is_stale flag, plot/live in scope, pytest with a stub), which makes this the implementation ticket despite the older "design only" wording. The three remaining details are implementation-level and can take documented defaults, so no user decision is needed. Not mechanical because it adds a new subsystem across recorder, gob stream, play/plot/live and tests. #0066 does not block: start with a hand-authored stub.
 
 ## Implementation Notes
 
@@ -227,6 +229,17 @@ nvidia-smi's minimum `-l` interval value (feeds the #1 alignment check —
 investigate on real HW via [#0066](0066-nvidia-smi-stub-data-capture.md));
 behavior if the nvidia-smi child dies mid-run (readings go stale via #5 — decide
 whether that suffices or record should also abort).
+
+**Triage 2026-12-11:**
+- Scope: the 2026-08-05 final decisions make this the implementation ticket; the "design only / follow-up ticket" wording in the Description is superseded.
+- #0066 does not block implementation. Start with a hand-authored stub at tests/stubs/nvidia-smi that honors `-l`/`-lms` and emits canned CSV in the `index,name,uuid,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,power.limit,temperature.gpu` order, including `[N/A]` rows. Swap in the real fixtures from spec/data/gpu/ once #0066 lands. The real-hardware smoke test (tools/gpu-smoke.sh) is a pre-merge manual step, not a start blocker.
+- Defaults the implementer may settle and record in the Resolution:
+  1. Flag name `--nvidia-gpu` (already fixed by decision #4), added to cobra in core/cmd/perfmonger/record.go and passed through to the recorder.
+  2. nvidia-smi minimum interval: a provisional named constant (1 s via `-l`, or 100 ms via `-lms` if honored), with the startup check "interval finer than the floor => error exit". Replace it with #0066's measured value when available.
+  3. Child dies mid-run: keep recording, let readings go stale per decision #5, and print one stderr warning; do not abort.
+  4. Test-only tool path: PATH ordering, with an env parameter added to `run_perfmonger` in tests/conftest.py.
+  5. Back-compat: an additive `Gpu` field on StatRecord (zero value when absent) and an optional header flag, following #0067's pattern.
+- Verification: the commands in doc/tickets/CLAUDE.md. Required pytest cases: (a) no flag => no gpu key, exit 0; (b) `--nvidia-gpu` with the stub on PATH => populated gpu array; (c) `--nvidia-gpu` without nvidia-smi => non-zero exit. Add stale-flag and child-exit cases.
 
 ## Environment for Implementation & Verification
 

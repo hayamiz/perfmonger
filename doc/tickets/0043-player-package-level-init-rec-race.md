@@ -4,7 +4,7 @@ type: bug
 priority: medium
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -34,18 +34,13 @@ or a value threaded through the decode loop / passed to `showStat`) so each
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: Package-level init_rec is shared across RunDirect invocations, causing a data race and wrong elapsed_time. Fix requires threading per-invocation state; choice of mechanism (parameter vs context struct) is a design decision.
+- Complexity: low
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 1 (core/cmd/perfmonger-core/player/player.go)
+- Fix strategy: in-place
+- Notes: Re-triaged 2026-12-11: still valid. `var init_rec` remains at player.go:26, written at player.go:280 and read by showStat at player.go:119. Both identifiers are unexported and used only in player.go, so passing the baseline record into showStat and holding a per-struct field behave the same from outside; the choice is the implementer's. It is the only package-level mutable state left (printer is local, the regex lives in option). The diff overlaps the decode loop edited by #0042/#0044, so merge conflicts are possible but small.
 
 ## Implementation Notes
 
-init_rec is a package-level mutable var read by showStat and written by RunDirect, causing a data race on concurrent calls and cross-invocation pollution on sequential calls, violating the reusable-library contract.
-
-Options:
-- Option A (recommended): pass init_rec as a parameter to showStat. Simple, explicit, thread-safe; changes showStat signature.
-- Option B: introduce a PlayerContext struct holding per-invocation state (InitRec, Printer, regex, ...). Larger refactor; better if more state accumulates.
-- Option C: mutex (rejected — doesn't fix cross-invocation pollution or the library-semantics issue).
-
-Could be combined with #0020/#0042 if those restructure the RunDirect loop.
+Mechanical as of the 2026-12-11 re-triage. Plan: drop the package-level `init_rec` (player.go:26). Keep the baseline record as a local in RunDirect (set where player.go:280 now assigns it) and pass it to `showStat` as a parameter (read at player.go:119). Add a Go test that calls RunDirect twice on different logs (and/or concurrently under `go test -race`) and checks that `elapsed_time` starts from 0 for each call.

@@ -4,7 +4,7 @@ type: bug
 priority: medium
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -32,18 +32,33 @@ of a broader pattern across subcommands (see related tickets for `stat`, `live`,
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: play run() always returns nil, hiding failures from cobra exit codes. RunDirect panics on some errors but logs-and-skips on others, so a clean fix needs a decision on the broader error-handling strategy.
+- Complexity: low
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 2-3 (core/cmd/perfmonger-core/player/player.go; core/cmd/perfmonger/play.go; a new player_test.go)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: still valid. play.go:51-52 calls player.RunDirect and returns nil; RunDirect (player.go:227) returns nothing and panics at five decode/open sites. The error-strategy question is now settled by precedent: the recorder (#0062) and summarizer RunDirect return error and cobra callers return it, so Option A is the established pattern. Skipped showStat records stay a stderr note, matching the recorder, which turns only hard failures into errors.
 
 ## Implementation Notes
 
-playCommand.run() unconditionally returns nil, so cobra exits 0 even when RunDirect panics (crashes anyway) or silently logs-and-continues (e.g. showStat failures). Partial/failed playback produces wrong output with exit code 0.
+Re-verified 2026-12-11. The earlier open question about the error strategy is resolved by precedent: #0062 (recorder) and the summarizer already return `error` from `RunDirect`, and cobra callers do `return pkg.RunDirect(...)`. Option A is the plan; Options B (recover in `run()`) and C are rejected.
 
-Options:
-- Option A (preferred long-term): make RunDirect return an error instead of panicking; collect showStat errors; update RunWithOption/Run and run() to propagate. Larger refactor but aligns with Go conventions and supports #0042.
-- Option B (tactical): have run() recover panics and translate to errors. Minimal, but doesn't fix silent showStat failures.
-- Option C: inspect stderr side-effects (fragile, rejected).
+Current state:
+- `core/cmd/perfmonger/play.go:51-52` calls `player.RunDirect(cmd.PlayerOpt)` and then `return nil`.
+- `core/cmd/perfmonger-core/player/player.go:227` `RunDirect(option)` returns nothing and panics on open failure (236), cheader decode (258), pheader decode (270), first-record decode (278) and main-loop decode (292).
+- `RunWithOption` (200) and `Run` (205) are void wrappers.
+- The `showStat` error path (~296-300) prints "skip by err" and `continue`s. A `writeRecord` failure `break`s silently (~307-312). The `printer.String()` error prints to stdout (`fmt.Println("error", perr)`).
 
-Decision should align with the broader error strategy and coordinate with #0042/#0044.
+Plan:
+1. Change the signatures to `RunDirect(option *PlayerOption) error`, `RunWithOption(...) error` and `Run(args []string) error`.
+2. Replace each `panic(err)` with `return fmt.Errorf("<context>: %w", err)` ("open log file", "decode header", ...). Keep `io.EOF` as a clean `return nil`.
+3. Return the `writeRecord` error instead of `break`, but treat `syscall.EPIPE` as a clean exit so `| head` is not an error.
+4. In play.go, `return player.RunDirect(cmd.PlayerOpt)`. Follow the record/summary convention for how main.go maps errors to exit codes.
+5. Optionally convert `parseArgs` (player.go:176, `panic(err)`), which is only reached via `Run(args)`.
+6. Tests: a Go unit test in `player/` (missing file gives an error; a garbage file gives a decode error, not a panic) and optionally a pytest case that `perfmonger play` on a missing or corrupt file exits non-zero without a panic trace.
+
+Scope boundaries:
+- #0042: leave the skip-and-continue behavior alone; it touches the same loop, so resolve merges there.
+- #0044: this ticket returns `io.ErrUnexpectedEOF` as an error (non-zero exit, no panic); #0044 later decides whether truncation should end gracefully.
+- #0018 depends on this ticket for the player call site.
+- Skipped `showStat` records stay logged and skipped and do not fail the run. A non-zero exit for skipped records would be a separate behavior change.

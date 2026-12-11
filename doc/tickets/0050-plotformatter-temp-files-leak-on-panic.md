@@ -4,7 +4,7 @@ type: bug
 priority: high
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -33,11 +33,25 @@ exit path.
 
 ## Triage
 
-- Complexity: medium
-- Mechanical fix: no
+- Complexity: low
+- Mechanical fix: yes
 - Requires user decision: no
-- Notes: Temp files (ioutil.TempFile) are only removed on the normal path; any panic before cleanup leaks them, and the existing defers only Close, not Remove. Depends on #0049 (panic→error) plus extending defers to delete.
+- Affected files: 2 (core/cmd/perfmonger-core/plotformatter/plotformatter.go, plotformatter_test.go)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: still valid. #0051 (3221dbd) only made each close happen exactly once and added no Remove; the flush-error returns added by #0052 are new leaking paths. Temp files are created at plotformatter.go:215/:244 and removed only on the success path (:488/:507); the defers at :402/:437 only close. A deferred close+Remove at creation covers panics and error returns alike, so this no longer depends on #0049 and can land first or together.
 
 ## Implementation Notes
 
-Extend the defers registered when disk_dat/cpu_dat temp files are created to also os.Remove the paths (e.g. `cleanup := func(){ os.Remove(path); f.Close() }; defer cleanup()`), so deletion happens on every exit (panic or error return). Best done together with #0049 so all error paths run cleanup. Verify by injecting an early error and confirming no temp files remain.
+Current state (2026-12-11):
+- Temp files are created at plotformatter.go:215 (disk) and :244 (cpu). The `makeMemDatTmpFile` helper at :229 is unused.
+- Removal happens only at :488 and :507, on the success path.
+- The defers at :402 and :437 call `closeTmpFile` and remove nothing. 3221dbd (#0051) made each file close exactly once; keep that property.
+- Leaking exits: every `panic` in `runPlotFormat` after the first temp file is created, and the `flushWriter` error returns at ~:463, :490 and :500.
+
+Plan (independent of #0049):
+1. Where each temp file is registered, replace `defer closeTmpFile(x.File)` with a defer that closes it once (through the `closeTmpFile` seam) and then calls `os.Remove(x.Path)`.
+2. Keep or drop the success-path `os.Remove` calls; a second Remove of an already-removed file is harmless when its error is ignored.
+3. Do not add a second Close; preserve the close-exactly-once test in plotformatter_test.go.
+4. Tests: inject a failure through the `flushWriter` seam (or feed a corrupted gob input) and assert that no `perfmonger-*` files remain in a temp dir set via TMPDIR; the close-exactly-once test must still pass.
+
+Interaction with #0049: either order works. Once #0049 removes the panics, the same defers still cover every return path, so no rework is needed. Landing both in one change is simplest.

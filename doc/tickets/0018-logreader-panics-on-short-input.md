@@ -4,7 +4,7 @@ type: bug
 priority: high
 status: open
 created: 2026-05-29
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -35,14 +35,23 @@ clean exit. Update all call sites accordingly.
 ## Triage
 
 - Complexity: medium
-- Mechanical fix: no
-- Requires user decision: yes
-- Notes: Fixing requires changing NewPerfmongerLogReader to return (io.Reader, error) (or io.ReadCloser, error), rippling across three call sites (player, summarizer, plotformatter) and the cobra commands. Coordinate with #0019/#0020.
+- Mechanical fix: yes
+- Requires user decision: no
+- Affected files: 4-5 (core/internal/perfmonger/utils.go; core/cmd/perfmonger-core/{player/player.go,summarizer/summarizer.go,plotformatter/plotformatter.go}; a new test next to utils.go)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11: still valid. utils.go:9-24 panics on the Peek(2) error and on the gzip.NewReader error. The summarizer and plotformatter RunDirect already return error and already map an empty log (io.EOF on first decode) to their own convention, so they only need to propagate the new error; that existing convention removes the design choice. The player's RunDirect (player.go:227) has no error return, so its call site depends on #0020. Fix together with #0019 (same signature change) and after or with #0020.
 
 ## Implementation Notes
 
-NewPerfmongerLogReader calls bufio.Reader.Peek(2), which errors on empty/short input, and currently panics rather than propagating — crashing the tool and bypassing file Close defers.
+Re-verified 2026-12-11; now mechanical.
 
-Approach: change signature from `func(io.Reader) io.Reader` to return an error; let callers distinguish "empty input" (not necessarily fatal) from "I/O error". Update call sites: player.go, summarizer.go, plotformatter.go, and the cobra entry points (needed for #0020).
+- `NewPerfmongerLogReader` (core/internal/perfmonger/utils.go:9-24) panics in two places: the `Peek(2)` error (empty or 1-byte input) and the `gzip.NewReader` error (bad gzip header).
+- Call sites: player/player.go:241, summarizer/summarizer.go:104, plotformatter/plotformatter.go:295.
 
-Alternatives: sentinel-error wrapped reader (less idiomatic), or silently return an empty reader (masks corruption). Trade-off: breaking change to the library API but improves safety. Should be coordinated with #0019 (which also changes the return type to io.ReadCloser).
+Plan:
+1. Change the signature to `func NewPerfmongerLogReader(io.Reader) (io.ReadCloser, error)`. The closer part comes from #0019: return the `*gzip.Reader` for gzip input and `io.NopCloser(bufio.Reader)` otherwise. Do both tickets in one change.
+2. On `Peek(2)`, treat `io.EOF` / `io.ErrUnexpectedEOF` as an empty or invalid log and return a wrapped error (or a sentinel such as `ErrEmptyLog`); return other I/O errors wrapped. Return the `gzip.NewReader` error wrapped.
+3. Summarizer and plotformatter: return the error. They already handle an empty log (summarizer returns nil; plotformatter returns "empty log file"), so map the empty-input case onto the same behavior.
+4. Player: its `RunDirect` returns nothing today. Land #0020 (RunDirect returns error) first or in the same change, then return the error there.
+5. `defer r.Close()` at all three call sites after the error check.
+6. Tests: a Go unit test for utils.go (empty, 1-byte, bad gzip header, valid plain, valid gzip) and pytest cases checking that `perfmonger play` / `summary` on an empty file exit with a clean error and no Go panic trace.
