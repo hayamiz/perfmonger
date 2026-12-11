@@ -2,7 +2,7 @@
 title: Package-level init_rec causes a data race and wrong elapsed_time across player calls
 type: bug
 priority: medium
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -44,3 +44,20 @@ or a value threaded through the decode loop / passed to `showStat`) so each
 ## Implementation Notes
 
 Mechanical as of the 2026-12-11 re-triage. Plan: drop the package-level `init_rec` (player.go:26). Keep the baseline record as a local in RunDirect (set where player.go:280 now assigns it) and pass it to `showStat` as a parameter (read at player.go:119). Add a Go test that calls RunDirect twice on different logs (and/or concurrently under `go test -race`) and checks that `elapsed_time` starts from 0 for each call.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- 0960b87 fix(player): keep the elapsed_time baseline per call
+- b0503db test(player): close the log reader in writeShiftedLog
+
+Changes: the package-level `init_rec` is removed. The baseline record is now a local in `runDirect` and is passed to `showStat`.
+
+Tests: `TestRunDirectConcurrentCallsKeepOwnBaseline` runs three time-shifted copies of a log concurrently for 20 rounds. It fails without the fix even without `-race`, on a wrong first `elapsed_time`, and `-race` also reports the data race.
+
+Note: a purely sequential reuse did not misbehave in the old code, because each call overwrote `init_rec` first. The real defect was concurrent calls.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

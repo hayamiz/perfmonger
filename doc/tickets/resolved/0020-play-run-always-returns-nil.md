@@ -2,7 +2,7 @@
 title: play run() always returns nil, masking RunDirect failures from cobra exit-code handling
 type: bug
 priority: medium
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -62,3 +62,30 @@ Scope boundaries:
 - #0044: this ticket returns `io.ErrUnexpectedEOF` as an error (non-zero exit, no panic); #0044 later decides whether truncation should end gracefully.
 - #0018 depends on this ticket for the player call site.
 - Skipped `showStat` records stay logged and skipped and do not fail the run. A non-zero exit for skipped records would be a separate behavior change.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- adb2823 fix(player): return errors from RunDirect instead of panicking
+- 082e003 test(play): cover failing log inputs through the CLI
+- 8c4e2e3 docs(player): correct the EPIPE comment and test --disk-only errors
+
+Changes:
+- `player.RunDirect`, `RunWithOption` and `Run` now return `error`. Every former panic returns a wrapped error: open, both header decodes, first record, main loop, and the `parseArgs` regex.
+- An unexported `runDirect(option, io.Writer)` seam was added for tests.
+- EPIPE from a non-stdout writer counts as a clean exit. On the real CLI, SIGPIPE ends the process first, as before.
+- `play.go` returns the error, so `perfmonger play` exits 1 on failure, following the record/summary convention.
+- The showStat skip behavior (#0042) and the truncation semantics (#0044) are unchanged. A truncated log now returns an error instead of panicking.
+
+Tests:
+- Go: `TestRunDirectMissingFileReturnsError`, `...GarbageFileReturnsError`, `...TruncatedFileReturnsError`, `...ValidLogSucceeds`, `...BrokenPipeIsCleanExit`, `...WriteFailureReturnsError`, `TestRunWithOptionReturnsError` and `TestRunInvalidDiskOnlyRegexReturnsError`.
+- pytest: `test_play_nonexistent_file_fails_cleanly`, `test_play_garbage_file_fails_cleanly` and `test_play_truncated_file_fails_cleanly`. Each checks a non-zero exit with no panic trace; the garbage and truncated cases fail if play.go reverts to `return nil`.
+
+Follow-ups found during review (pre-existing, not changed here):
+- `play --disk-only '('` exits 0 and prints every device, because play.go never compiles the cobra flag into `DiskOnlyRegex`.
+- When `printer.String()` fails, the player still prints `error ...` to stdout and continues.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits (it noted the `play` exit-code change as user-visible), then PASS on the follow-up commits that addressed its findings.

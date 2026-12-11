@@ -2,7 +2,7 @@
 title: fingerprint readFile inflates f.errors for expected-missing files, marking steps failed
 type: bug
 priority: low
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -57,3 +57,27 @@ Chosen approach (no caller changes): keep the single `readFile` signature. Do no
 Tests: a Go unit test where a missing path and an unreadable temp file leave `len(f.errors)` at 0, while reading a directory (EISDIR) is still recorded. Run tests/test_fingerprint.py.
 
 Related, out of scope: since #0031, `runCommand` appends to `f.errors` for commands that are merely absent on common systems (`lsb_release` in saveDistroInfo :298, `numactl`, `lspci`, `fdisk` as non-root, `lsblk`). So "Saving distro info" can still be marked failed after this fix. Consider a follow-up ticket to treat `exec.ErrNotFound` as non-fatal.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- 4d3ae9b fix(core): do not record absent or unreadable files as fingerprint errors
+
+Changes:
+- `readFile` (core/cmd/perfmonger/fingerprint.go) no longer appends `fs.ErrNotExist` or `fs.ErrPermission` errors to `f.errors`. It still returns them to callers.
+- Other errors, such as EISDIR or EIO, are still recorded.
+- Callers are unchanged.
+- On a Debian-like host, "Saving block device info" and "Saving distro info" now show done instead of failed.
+
+Tests:
+- `TestReadFileMissingIsNotRecorded`.
+- `TestReadFilePermissionDeniedIsNotRecorded`, which is skipped when run as root.
+- `TestReadFileOtherErrorsAreRecorded`.
+- `TestReadFileSuccess`.
+
+Follow-up (out of scope): `runCommand` still records absent commands such as `lsb_release`, `numactl` or `lspci` as failures, so some steps can still show failed on minimal systems.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

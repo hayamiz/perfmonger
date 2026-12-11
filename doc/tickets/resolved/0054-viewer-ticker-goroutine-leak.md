@@ -2,7 +2,7 @@
 title: viewer background ticker goroutine leaks after MainLoop exits
 type: bug
 priority: medium
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -56,3 +56,20 @@ Plan (only viewer.go changes):
 - Joining the goroutine with a WaitGroup is optional. At most one already-spawned `Update` sender may stay blocked; that is bounded and harmless.
 
 Verification: `go build ./...` and `go vet`. gocui needs a TTY, so a goroutine-count test is optional and manual verification is acceptable.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- ec12ee5 fix(core): stop viewer refresh goroutine when MainLoop returns
+
+Changes (core/cmd/perfmonger-core/viewer/viewer.go):
+- The refresh loop is extracted into `runPeriodic(done, interval, tick)` and now uses `time.Ticker`.
+- `Run()` registers `defer close(done)` after `defer g.Close()`, so the goroutine is signalled to stop before the UI closes, also on the `log.Panicln` path.
+- At most one already in-flight `g.Update` can still happen after close. It only queues an event, so it is harmless.
+
+Tests: `TestRunPeriodicCallsTickAndStops` and `TestRunPeriodicStopsBeforeFirstTick`, which pass under `-race -count=20`. `Run()` itself needs a TTY and was checked by reading the code.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

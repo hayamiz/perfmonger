@@ -2,7 +2,7 @@
 title: gzip.Reader opened in NewPerfmongerLogReader is never closed, skipping checksum validation
 type: bug
 priority: medium
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -61,3 +61,26 @@ Recommended plan (fold into #0018):
 - Alternative: close this ticket as "premise incorrect" and keep only the Close() call inside #0018. Either way the code design is the same.
 
 Do not describe the fix as "enabling checksum validation"; it is already enabled via Read.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- 85dc345 fix(perfmonger): close the gzip log reader at every call site
+- 63f0820 test(player): surface a corrupted gzip trailer from runDirect
+
+Changes:
+- `NewPerfmongerLogReader` (core/internal/perfmonger/utils.go) now returns `io.ReadCloser`: the `*gzip.Reader` for gzip input, or `io.NopCloser` around the `bufio.Reader` for plain input.
+- The player, summarizer and plotformatter call sites `defer Close()` it.
+- Its panics are kept on purpose; adding an error return is #0018.
+- As noted at triage, the gzip trailer is verified by Read at EOF, not by Close. The doc comment and the commit message say so.
+
+Tests:
+- `TestLogReaderIsCloseable`.
+- `TestLogReaderValidGzipEndsWithEOF`.
+- `TestLogReaderCorruptGzipTrailerIsNotEOF` (crc and isize subtests).
+- `TestRunDirectCorruptGzipTrailerReturnsError`, which checks that `gzip.ErrChecksum` surfaces through the player decode path.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

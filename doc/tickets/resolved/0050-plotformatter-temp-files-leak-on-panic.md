@@ -2,7 +2,7 @@
 title: plotformatter temporary files are never deleted when a panic occurs mid-processing
 type: bug
 priority: high
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -55,3 +55,22 @@ Plan (independent of #0049):
 4. Tests: inject a failure through the `flushWriter` seam (or feed a corrupted gob input) and assert that no `perfmonger-*` files remain in a temp dir set via TMPDIR; the close-exactly-once test must still pass.
 
 Interaction with #0049: either order works. Once #0049 removes the panics, the same defers still cover every return path, so no rework is needed. Landing both in one change is simplest.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- ade4c28 fix(plotformatter): remove temp files on every exit path
+- 03e154f test(plotformatter): assert the failing run actually fails
+
+Changes: a new `closeAndRemoveTmpFile` is deferred right after each temp file is created. It closes the file once, through the `closeTmpFile` seam that keeps the #0051 close-exactly-once property, and then removes it. This runs on panic, on error returns and on success alike.
+
+Tests:
+- `TestRunPlotFormatRemovesTmpFilesOnFlushError`, using the `flushWriter` seam.
+- `TestRunPlotFormatRemovesTmpFilesOnPanic`, using a truncated log. It now asserts that the run actually failed.
+- Both fail without the fix, leaving six `perfmonger-*` files.
+- `TestRunPlotFormatClosesTmpFilesOnce` still passes.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

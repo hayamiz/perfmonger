@@ -2,7 +2,7 @@
 title: killSession removes the session file outside the lock, racing with concurrent recorder start
 type: bug
 priority: low
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -58,3 +58,32 @@ Resolved approach (mechanical; the earlier Options A and B collapse into one cha
 4. Go unit test using a temp dir (not the real `/tmp` session file): a file with a dead PID is removed; a file with a different live PID survives a call with the dead PID.
 
 Out of scope: `recorder.RemoveSessionFile` (recorder.go:458) also removes unconditionally, but only at recorder exit.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- a0ef425 fix(record): re-validate session PID under the lock before removing it
+- c42cbf2 test(record): cover locking and call sites of removeStaleSessionFile
+- 3e3a85c test(record): guard the locked cleanup at both session call sites
+
+Changes (core/cmd/perfmonger/record.go):
+- Added a new helper `removeStaleSessionFile(deadPID)`. It takes the same flock as `recorder.WriteSessionFile` (`lockFilePath()`) and re-reads the session file inside the lock. It removes the file only if the file still holds `deadPID` and that process is still gone. If the lock cannot be taken, it skips the removal; a stale file is handled on the next call.
+- `killSession` and `getRunningSessionPID` both use the helper.
+
+Tests (core/cmd/perfmonger/record_test.go, all isolated with `t.Setenv("TMPDIR", ...)`):
+- `TestRemoveStaleSessionFileRemovesDeadPID`, `...KeepsDifferentPID`, `...MissingFile` and `...KeepsAliveProcess`.
+- `...WaitsForLock`: the helper blocks while the lock is held and keeps a file rewritten with a live PID meanwhile. It fails if the flock is removed.
+- `TestGetRunningSessionPIDRemovesDeadSession`.
+- `TestRemoveStaleSessionFileKeepsUnparsableContent` (garbage and empty files).
+- `TestGetRunningSessionPIDWaitsForLockBeforeRemoving` and `TestKillSessionWaitsForLockBeforeRemoving`. While the test holds the lock, each caller must block, and a session file rewritten with a live PID must survive. Reverting either call site to an unlocked `os.Remove` fails its test; this was checked by mutation. These two tests were added after the Fable re-review, which found the call sites still unguarded.
+
+The reviewer compared `--status`/`--kill` between the old and new binaries in four states (no file, dead PID, garbage, empty). Messages, exit codes and remaining files were identical.
+
+Follow-ups found during review (pre-existing, not changed here):
+- A session file holding `-1` or `0` makes `getRunningSessionPID` treat `Kill(-1, 0)` as "alive". `killSession` would then send SIGINT to `-1`, which means every process of the user (record.go ~163, ~278). Worth its own ticket.
+- When the lock file is owned by another user, `fs.protected_regular` makes the `O_CREAT` open fail, so the stale-file cleanup is skipped. Minor.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

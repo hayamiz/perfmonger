@@ -2,7 +2,7 @@
 title: ReadCpuStat indexes CoreStats with unvalidated CPU number from /proc/stat (out-of-bounds panic)
 type: bug
 priority: high
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -62,3 +62,30 @@ Plan:
 3. Tests in perfmonger_linux_test.go: input with `cpu0`, `cpu1` and `cpu99` against a `NewCpuStat(2)` record; assert no panic, cores 0 and 1 filled, `len(CoreStats)` still 2.
 
 Optional follow-up, out of scope: the same guard for the per-core count in /proc/interrupts parsing (perfmonger_linux.go:302-305).
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- 74aef0f fix(core): skip out-of-range CPU numbers in /proc/stat parsing
+
+Changes (core/internal/perfmonger/perfmonger_linux.go):
+- The /proc/stat parsing is extracted into `parseCpuStat(record, io.Reader)`.
+- CPU numbers with `n < 0 || n >= len(CoreStats)` are skipped, and `NumCore` is unchanged.
+- Prefix checks use `strings.HasPrefix` instead of slicing, so short or empty lines no longer panic.
+- The CPU number is parsed with `strconv.Atoi` on the first field, so `cpu12345` is no longer truncated to 1234.
+- Malformed lines now return an error instead of panicking. The recorder ignores `ReadCpuStat`'s error, as it does for the other Read*Stat calls, so a malformed line now yields a partially filled record instead of a crash.
+
+Tests:
+- `TestParseCpuStatWellFormed`.
+- `TestParseCpuStatOutOfRangeCore` (cpu0, cpu1 and cpu99 against `NewCpuStat(2)`).
+- `TestParseCpuStatMalformedLines`.
+- The reviewer also parsed this host's real /proc/stat with the base and the new code against a reference parser: 16 cores, all fields, ctxt and processes were identical.
+
+Follow-ups (out of scope):
+- Decide whether the recorder should drop or log a sample when a Read*Stat call fails, instead of ignoring the error.
+- The `bufio.Scanner` 64 KB line limit and the unchecked `scan.Err()` could zero later fields after a very long `intr` line. This predates the change.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits, then PASS on the follow-up commits that addressed its findings.

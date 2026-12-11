@@ -2,7 +2,7 @@
 title: live run() always returns nil, swallowing recorder.RunWithOption failures
 type: bug
 priority: medium
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -57,3 +57,27 @@ Fix (mechanical; the ticket states the direction, and raw gob on a terminal is n
 5. Check that `stat` (which also sets `PlayerBin`) behaves sensibly when the player is unavailable: it now fails with a setup error instead of emitting raw gob.
 
 Optional, out of scope: `_ = player_cmd.Wait()` ignores the player's exit status. A mid-run broken pipe already surfaces through the Encode/Flush error.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- 837b41d fix(recorder): fail with SetupError when the player cannot start
+- 1ab0cd1 fix(live): do not print usage for runtime errors and tidy recorder comments
+
+Changes (parts 1 and 2 were already done by #0062 and #0015):
+- When player pipe setup or `player_cmd.Start()` fails, `RunDirect` now returns `*SetupError`. It returns before the output file, the gob header or the signal handler are created; earlier defers still run.
+- The raw-gob-to-stdout fallback is removed.
+- `live` sets `SilenceUsage` in RunE, so a runtime error prints `Error: ...` and exits 1 without the usage text. Flag errors still print usage.
+- The stale "fall back" comment and the always-true `player_stdout != nil` check were removed.
+- `stat` does not set `PlayerBin`, so only `live` is affected. The Implementation Notes were wrong about this.
+- The legacy `recorder.Run(args)` path with `--player-bin` now panics on this failure. It has no callers.
+- Known gap (review nit): no test guards `live`'s `SilenceUsage`. The reviewer confirmed it by hand: a runtime error prints `Error: ...` without usage and exits 1, while flag errors still print usage.
+
+Tests:
+- `TestRunDirectSetupErrorOnPlayerStartFailure` checks for `*SetupError` and zero bytes written to stdout. It fails without the fix, which wrote 5202 bytes of gob.
+- The reviewer also confirmed the change end to end. With the player binary deleted, the old `live` exited 0 and wrote raw gob; the new one exits 1 with a clear error. No fd or goroutine leak was found over 50 runs.
+
+Verification on branch `fix/low-mechanical-tickets`: `make -B build`; `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (70 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS on the fix commits (it noted the `live` exit-code change as user-visible), then PASS on the follow-up commits that addressed its findings.
