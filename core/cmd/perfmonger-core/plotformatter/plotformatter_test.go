@@ -212,10 +212,15 @@ func TestRunPlotFormatRemovesTmpFilesOnPanic(t *testing.T) {
 		PerfmongerFile: logPath,
 	}
 
+	var recovered interface{}
+	var runErr error
 	func() {
-		defer func() { _ = recover() }()
-		_, _ = runPlotFormat(opt)
+		defer func() { recovered = recover() }()
+		_, runErr = runPlotFormat(opt)
 	}()
+	if recovered == nil && runErr == nil {
+		t.Fatal("expected the truncated input to make runPlotFormat panic or fail, but it succeeded")
+	}
 
 	if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
 		t.Errorf("temp files leaked after a panic: %v", left)
