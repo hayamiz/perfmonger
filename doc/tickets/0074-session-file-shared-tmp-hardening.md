@@ -38,6 +38,10 @@ Why it matters: on a multi-user host, another local user can make `record --kill
 - What to do with a session file that is not a regular file or is not owned by the current user: refuse with an error, ignore it as "no session", or remove it when possible.
 - Whether `killSession` should check `/proc/<pid>/cmdline` (or `/proc/<pid>/exe`) before signalling.
 - Compatibility: the pytest background tests (tests/test_background.py) compute the /tmp path, and both the Go CLI and the recorder build it. All of them must change together.
+- The session file's content, coordinated with #0079 (added 2026-12-11). `record --status` in #0079 needs the session's output path, interval, timeout and backoff setting. Two sources are possible:
+  - the session file stays a bare PID, and `--status` parses `/proc/<pid>/cmdline`, the same file a `killSession` cmdline check would read;
+  - the session file becomes a record (e.g. JSON) that holds the PID and those settings.
+  The record would be written with the same `O_EXCL|O_NOFOLLOW`, 0600 and ownership checks as above. Decide this here, since this ticket already rewrites how the file is created and read.
 
 ## Suggested direction (once decided)
 
