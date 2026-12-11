@@ -6,14 +6,26 @@ import (
 	"testing"
 )
 
-// TestRunCommandRecordsErrorOnFailure verifies that runCommand surfaces command
-// failures by appending them to f.errors and returning a non-nil error, instead
-// of silently discarding them (ticket 0031).
-func TestRunCommandRecordsErrorOnFailure(t *testing.T) {
+// TestRunCommandAbsentIsNotRecorded verifies that a command that is not
+// installed is returned as an error but not recorded in f.errors (ticket 0072).
+func TestRunCommandAbsentIsNotRecorded(t *testing.T) {
 	f := &fingerprintCommand{errors: []error{}}
 
-	// Use a command that is guaranteed not to exist so exec.Command fails.
 	_, err := f.runCommand("perfmonger-nonexistent-command-xyz")
+	if err == nil {
+		t.Errorf("expected non-nil error for an absent command, got nil")
+	}
+	if len(f.errors) != 0 {
+		t.Errorf("an absent command must not be recorded, got %v", f.errors)
+	}
+}
+
+// TestRunCommandFailureIsRecorded verifies that a non-zero exit of an installed
+// command is still recorded in f.errors and returned (ticket 0031).
+func TestRunCommandFailureIsRecorded(t *testing.T) {
+	f := &fingerprintCommand{errors: []error{}}
+
+	_, err := f.runCommand("false")
 	if err == nil {
 		t.Errorf("expected non-nil error for a failing command, got nil")
 	}

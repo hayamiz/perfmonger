@@ -146,7 +146,12 @@ func (f *fingerprintCommand) runCommand(cmd string, args ...string) ([]byte, err
 	if err != nil {
 		// Don't treat command errors as fatal: record them so the failure is
 		// reported by doWithMessage, but allow the overall run to continue.
+		// A command that is not installed is an expected condition for the
+		// optional probes, so it is returned but not recorded.
 		cmdErr := fmt.Errorf("command %q failed: %v", cmd, err)
+		if errors.Is(err, exec.ErrNotFound) {
+			return output, cmdErr
+		}
 		f.errors = append(f.errors, cmdErr)
 		return output, cmdErr
 	}
