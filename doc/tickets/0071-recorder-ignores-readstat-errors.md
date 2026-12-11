@@ -23,7 +23,7 @@ Decision needed: what the recorder should do when a Read*Stat call fails.
 - (c) Abort the recording with a `CollectionError`.
 - Whichever option is chosen, add a test that injects a failing reader and checks the chosen behavior.
 
-Related (minor, same area): the /proc/stat parser uses `bufio.Scanner` with the default 64 KB line limit and does not check `scan.Err()`. A very long `intr` line could stop the scan early and zero the later fields (ctxt, processes) without any error.
+Related (minor, same area; split out as #0076 on 2026-12-11): the /proc/stat parser uses `bufio.Scanner` with the default 64 KB line limit and does not check `scan.Err()`. A very long `intr` line could stop the scan early and zero the later fields (ctxt, processes) without any error.
 
 ## Triage
 

@@ -80,7 +80,7 @@ Tests (record_test.go):
 - Each installs a fake `signalProcess` before writing the file. The fake never calls the real syscall, so a reverted guard cannot signal anything.
 - Mutation-checked: removing the check in `parseSessionPID`, the `pid > 0` condition, or only the upper bound fails the tests. The guards at the top of `killSession` and `removeStaleSessionFile` are defense in depth: with `parseSessionPID` in place, removing either alone changes nothing observable, so no test pins them.
 
-Follow-up: Part B. Before trusting the session file in the shared /tmp, check that it is a regular file owned by the current user (O_NOFOLLOW, 0600). Also consider checking that the PID is a perfmonger process. This needs a user decision and can be split into its own ticket.
+Follow-up: Part B. Before trusting the session file in the shared /tmp, check that it is a regular file owned by the current user (O_NOFOLLOW, 0600). Also consider checking that the PID is a perfmonger process. This needs a user decision and is filed as #0074.
 
 Verification on branch `fix/low-mechanical-tickets`: `make build` (it now always rebuilds, #0073); `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (87 passed, 1 skipped).
 
