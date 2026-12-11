@@ -312,3 +312,138 @@ func TestRemoveStaleSessionFileKeepsUnparsableContent(t *testing.T) {
 		})
 	}
 }
+
+// holdSessionLock takes the exclusive lock that recorder.WriteSessionFile
+// takes and returns a function that releases it.
+func holdSessionLock(t *testing.T) func() {
+	t.Helper()
+	fd, err := syscall.Open(lockFilePath(), syscall.O_RDONLY|syscall.O_CREAT, 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+		syscall.Close(fd)
+		t.Fatal(err)
+	}
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		syscall.Flock(fd, syscall.LOCK_UN)
+		syscall.Close(fd)
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// writeSessionPID writes pid to the session file in the current TMPDIR.
+func writeSessionPID(t *testing.T, pid int) string {
+	t.Helper()
+	sf, err := sessionFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", pid)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return sf
+}
+
+// TestGetRunningSessionPIDWaitsForLockBeforeRemoving guards the call site in
+// getRunningSessionPID: a stale session file must only be removed under the
+// lock, so a file rewritten by a new recorder while the lock is held survives.
+func TestGetRunningSessionPIDWaitsForLockBeforeRemoving(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	sf := writeSessionPID(t, deadPID(t))
+	release := holdSessionLock(t)
+
+	result := make(chan int, 1)
+	go func() {
+		result <- newRecordCommandStruct().getRunningSessionPID()
+	}()
+
+	select {
+	case pid := <-result:
+		t.Fatalf("getRunningSessionPID returned %d while the lock was held", pid)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// A new recorder replaces the stale PID while holding the lock.
+	writeSessionPID(t, os.Getpid())
+	release()
+
+	select {
+	case pid := <-result:
+		if pid != 0 {
+			t.Errorf("getRunningSessionPID() = %d, want 0 for the dead PID it read", pid)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("getRunningSessionPID did not complete after the lock was released")
+	}
+	if _, err := os.Stat(sf); err != nil {
+		t.Errorf("session file written under the lock must survive: %v", err)
+	}
+}
+
+// TestKillSessionWaitsForLockBeforeRemoving guards the call site in
+// killSession: after stopping the recorder, the session file must only be
+// removed under the lock, so a file written by a recorder that started in
+// between survives.
+func TestKillSessionWaitsForLockBeforeRemoving(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	// A stand-in for the running recorder. Reap it as soon as it exits so
+	// that killSession's liveness check does not see a zombie.
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatalf("failed to start child: %v", err)
+	}
+	reaped := make(chan struct{})
+	go func() {
+		child.Wait()
+		close(reaped)
+	}()
+	t.Cleanup(func() {
+		child.Process.Kill()
+		<-reaped
+	})
+
+	sf := writeSessionPID(t, child.Process.Pid)
+	release := holdSessionLock(t)
+
+	result := make(chan error, 1)
+	go func() {
+		result <- newRecordCommandStruct().killSession()
+	}()
+
+	// killSession stops the child, then must block on the lock before
+	// touching the session file.
+	select {
+	case <-reaped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("killSession did not stop the child process")
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("killSession returned (err=%v) while the lock was held", err)
+	case <-time.After(1 * time.Second):
+	}
+
+	// A new recorder writes its own PID while holding the lock.
+	writeSessionPID(t, os.Getpid())
+	release()
+
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Errorf("killSession() error = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("killSession did not complete after the lock was released")
+	}
+	if _, err := os.Stat(sf); err != nil {
+		t.Errorf("session file written under the lock must survive: %v", err)
+	}
+}
