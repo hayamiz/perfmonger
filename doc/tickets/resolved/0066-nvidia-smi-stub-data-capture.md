@@ -2,7 +2,7 @@
 title: Capture real nvidia-smi output to generate pytest stub fixtures
 type: test
 priority: medium
-status: open
+status: resolved
 created: 2026-08-05
 updated: 2026-12-11
 ---
@@ -220,3 +220,34 @@ setup shared with #0057's `tools/gpu-smoke.sh`.
 **Offline work an agent can still do (optional, small):** run `shellcheck` on the script, add a how-to-run note, and keep the script's `QUERY` in sync with #0057 once #0057 fixes its invocation.
 
 **After the user's capture** the rest is mechanical: commit the CSVs, write the interval-floor result into #0057's Implementation Notes, and resolve this ticket.
+
+## Resolution
+
+Captured on real hardware on 2026-12-11 and committed on branch `fix/low-mechanical-tickets`.
+
+- 5c0ceaf test(gpu): add nvidia-smi fixtures captured on a Tesla T4
+- 037e53b docs(tickets): record the measured nvidia-smi behaviour in #0057
+
+Environment:
+- An ephemeral AWS `g4dn.xlarge` (1x Tesla T4) in ap-northeast-1, from the AMI "Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.12 (Ubuntu 24.04) 20261205". The driver was 595.112.13 with CUDA 13.2.
+- It was operated only through SSM Run Command: no inbound ports, no SSH key, and a temporary instance profile with `AmazonSSMManagedInstanceCore` only. A shutdown guard (`shutdown -h +120`) was set as a cost backstop.
+- It ran for about 11 minutes (09:52 to 10:03 UTC) at 0.71 USD per hour on demand, and was then stopped.
+- The user terminated it and deleted the security group, instance profile and role through a herdr runbook. The last check found no instance, volume, security group, role or instance profile left.
+
+Delivered (Scope deliverables 1 and 3; deliverable 2, the capture script, was already in 48d4d9b):
+- Fixtures in `spec/data/gpu/`: `nvidia-smi_595.112.13_{version.txt,idle.csv,with-header.csv,na-sample.csv,load-stream.csv,ramp-stream.csv,interval-probe.txt}`, plus a `README.md` that says how each file was made.
+- The script ran twice. `idle.csv` comes from the run without `--load`, because `--load` starts the load before the idle snapshot. The other files come from the `--load` run.
+- `ramp-stream.csv` was added by hand: idle, about 10 s of load, then idle again, with utilization 0 -> 100 -> 74 -> 0. In the `--load` stream, utilization stays at 100 throughout.
+- Interval floor, handed back to #0057: `-lms` is honored down to at least 10 ms (measured 11 ms), and each interval runs about 1 ms long.
+- Other findings recorded in #0057:
+  - `fan.speed` reads `[N/A]` on a T4.
+  - `power.draw` can exceed `power.limit`.
+  - An unknown field exits 2 with `Field "<name>" is not a valid field to query.`
+
+Not done (optional per Scope; open a new ticket if needed):
+- A second driver version.
+- Multi-GPU and MIG captures. A T4 has no MIG, and a multi-GPU instance costs more.
+- `[Not Supported]` values, which did not occur with the Tier 1 fields.
+
+Review: no code changed, so no evaluator was run. The checksums of the bundle on the instance and of the local copy were compared and matched (sha256 prefix 02e9fc5dde975b3a).
+
