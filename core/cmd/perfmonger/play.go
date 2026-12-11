@@ -48,8 +48,7 @@ func (cmd *playCommand) run() error {
 	}
 	
 	// Direct API call - no conversion needed
-	player.RunDirect(cmd.PlayerOpt)
-	return nil
+	return player.RunDirect(cmd.PlayerOpt)
 }
 
 

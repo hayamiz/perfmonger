@@ -3,11 +3,13 @@ package player
 import (
 	"bufio"
 	"encoding/gob"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"syscall"
 
 	projson "github.com/hayamiz/go-projson"
 	ss "github.com/hayamiz/perfmonger/core/internal/perfmonger"
@@ -158,7 +160,7 @@ func showStat(printer *projson.JsonPrinter, prev_rec *ss.StatRecord, cur_rec *ss
 	return nil
 }
 
-func parseArgs(args []string, option *PlayerOption) {
+func parseArgs(args []string, option *PlayerOption) error {
 	fs := flag.NewFlagSet("player", flag.ExitOnError)
 	
 	fs.BoolVar(&option.Color, "color", false, "Use colored JSON output")
@@ -173,7 +175,7 @@ func parseArgs(args []string, option *PlayerOption) {
 		var err error
 		option.DiskOnlyRegex, err = regexp.Compile(option.DiskOnly)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("invalid --disk-only regex %q: %w", option.DiskOnly, err)
 		}
 	}
 
@@ -182,6 +184,8 @@ func parseArgs(args []string, option *PlayerOption) {
 	} else {
 		option.Logfile = fs.Arg(0)
 	}
+
+	return nil
 }
 
 // NewPlayerOption creates a PlayerOption with default values
@@ -197,18 +201,20 @@ func NewPlayerOption() *PlayerOption {
 
 // RunWithOption executes the player with the provided options
 // This is the preferred API that uses direct execution (no double argument parsing)
-func RunWithOption(option *PlayerOption) {
+func RunWithOption(option *PlayerOption) error {
 	// Call the direct execution function (no args conversion needed)
-	RunDirect(option)
+	return RunDirect(option)
 }
 
-func Run(args []string) {
+func Run(args []string) error {
 	option := NewPlayerOption()
 
-	parseArgs(args, option)
+	if err := parseArgs(args, option); err != nil {
+		return err
+	}
 
 	// Call the direct execution function
-	RunDirect(option)
+	return RunDirect(option)
 }
 
 // writeRecord writes a single JSON record (with a trailing newline) to out and
@@ -224,7 +230,15 @@ func writeRecord(out *bufio.Writer, str string) error {
 
 // RunDirect executes the player with the provided PlayerOption directly
 // This avoids the double conversion: PlayerOption -> args -> parseArgs -> PlayerOption
-func RunDirect(option *PlayerOption) {
+// Failures to open or decode the log are returned as errors. A broken pipe on
+// stdout (for example "| head") is a clean exit and returns nil.
+func RunDirect(option *PlayerOption) error {
+	return runDirect(option, os.Stdout)
+}
+
+// runDirect is RunDirect with the output destination made explicit so that
+// tests can capture the JSON stream and inject write failures.
+func runDirect(option *PlayerOption, stdout io.Writer) error {
 	var in *os.File
 	var out *bufio.Writer
 
@@ -233,7 +247,7 @@ func RunDirect(option *PlayerOption) {
 	} else {
 		f, err := os.Open(option.Logfile)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("open log file: %w", err)
 		}
 		in = f
 		defer f.Close()
@@ -241,7 +255,7 @@ func RunDirect(option *PlayerOption) {
 	input_reader := ss.NewPerfmongerLogReader(in)
 	dec := gob.NewDecoder(input_reader)
 
-	out = bufio.NewWriter(os.Stdout)
+	out = bufio.NewWriter(stdout)
 
 	var cheader ss.CommonHeader
 	var pheader ss.PlatformHeader
@@ -252,10 +266,10 @@ func RunDirect(option *PlayerOption) {
 
 	err = dec.Decode(&cheader)
 	if err == io.EOF {
-		return
+		return nil
 	}
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("decode common header: %w", err)
 	}
 	// Surface any recording metadata on stderr so it does not corrupt the
 	// newline-delimited JSON record stream on stdout. Printed only when present.
@@ -264,18 +278,18 @@ func RunDirect(option *PlayerOption) {
 	}
 	err = dec.Decode(&pheader)
 	if err == io.EOF {
-		return
+		return nil
 	}
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("decode platform header: %w", err)
 	}
 
 	// read first record
 	err = dec.Decode(&records[curr])
 	if err == io.EOF {
-		return
+		return nil
 	} else if err != nil {
-		panic(err)
+		return fmt.Errorf("decode first record: %w", err)
 	}
 	init_rec = records[curr]
 	curr ^= 1
@@ -289,7 +303,7 @@ func RunDirect(option *PlayerOption) {
 		if err == io.EOF {
 			break
 		} else if err != nil {
-			panic(err)
+			return fmt.Errorf("decode record: %w", err)
 		}
 
 		err = showStat(printer, prev_rec, cur_rec, option.DiskOnlyRegex, option)
@@ -305,8 +319,11 @@ func RunDirect(option *PlayerOption) {
 		} else {
 			err = writeRecord(out, str)
 			if err != nil {
-				// stdout is closed or write failed
-				break
+				if errors.Is(err, syscall.EPIPE) {
+					// The reader went away (for example "| head"): not a failure.
+					return nil
+				}
+				return fmt.Errorf("write record: %w", err)
 			}
 		}
 
@@ -315,5 +332,5 @@ func RunDirect(option *PlayerOption) {
 		curr ^= 1
 	}
 
-	return
+	return nil
 }
