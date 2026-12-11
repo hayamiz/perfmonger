@@ -3,6 +3,7 @@ package plotformatter
 import (
 	"bufio"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -453,5 +454,25 @@ func TestRunPlotFormatPerFileTmpErrorsReturnError(t *testing.T) {
 				t.Errorf("temp files leaked: %v", left)
 			}
 		})
+	}
+}
+
+// TestRunPlotFormatEmptyLogWrapsErrEmptyLog verifies that the error for a
+// 0-byte log keeps the ErrEmptyLog sentinel reachable through errors.Is.
+func TestRunPlotFormatEmptyLogWrapsErrEmptyLog(t *testing.T) {
+	outDir := t.TempDir()
+	logPath := filepath.Join(outDir, "empty.pgr")
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: logPath,
+	}
+	err := runNoPanic(t, opt)
+	if !errors.Is(err, ss.ErrEmptyLog) {
+		t.Fatalf("err = %v; want ErrEmptyLog", err)
 	}
 }

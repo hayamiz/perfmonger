@@ -137,6 +137,10 @@ func TestNewPerfmongerLogReaderBadGzipHeader(t *testing.T) {
 	if !strings.Contains(err.Error(), "gzip") {
 		t.Errorf("err = %v; want it to mention gzip", err)
 	}
+	// The underlying gzip error must stay reachable through the wrapping.
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("err = %v; want it to wrap io.ErrUnexpectedEOF", err)
+	}
 }
 
 func TestNewPerfmongerLogReaderValidPlain(t *testing.T) {
