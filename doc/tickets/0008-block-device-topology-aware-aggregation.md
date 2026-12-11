@@ -313,7 +313,7 @@ must reuse the same policy code. A follow-up ticket should track this.
 - Requires user decision: yes
 - Affected files: ~9 (core/internal/perfmonger/{perfmonger.go,perfmonger_linux.go,usage.go} + tests; core/cmd/perfmonger-core/summarizer/summarizer.go; summary CLI flag; tests/test_summary.py; spec/data golden .pgr; README.md)
 - Fix strategy: worktree
-- Notes: Re-triaged 2026-12-11: still unimplemented. LinuxDevice/LinuxHeader (perfmonger.go:56-64) are unchanged and GetDiskUsage1 still sums every entry into `total` (usage.go:440-453). The design does not collide with #0064's CommonHeader.Meta, and #0064 confirms that additive gob fields need no global format version, so the planned TopologyVer fits. The change alters the meaning of the summary `total` row and adds a CLI policy, so several product decisions remain.
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: the branch fixes (#0038 parseCpuStat etc.) do not touch the header structs, NewPlatformHeader, GetDiskUsage1 or the summarizer total row, so the plan and decisions stand. Only line references shifted (LinuxDevice/LinuxHeader now perfmonger.go:68-76, GetDiskUsage1 usage.go:372, total sum :440-453 and assignment :465, summarizer total rows :304-310). The change alters the meaning of the summary total row and adds a CLI policy, so product decisions remain.
 
 ## Implementation Notes
 
@@ -344,3 +344,11 @@ Remaining decision points:
 5. Output format. Recommended: the warning goes to stderr only; the stdout format (text and `--json`) is unchanged.
 6. `selected` when `-d` is absent. Recommended: fall back to `leaves`, as in the design.
 7. Sysfs read cost on large systems. Recommended: a single pass without retries; measuring it is a non-blocking follow-up.
+
+**Branch re-check (fix/low-mechanical-tickets, 2026-12-11):** nothing on the branch affects this plan. Refreshed line references against HEAD:
+- `LinuxDevice` / `LinuxHeader`: core/internal/perfmonger/perfmonger.go:68-76 (earlier notes said :56-64).
+- `NewPlatformHeader` perfmonger_linux.go:19; `getDevsParts` :28 with the positional `LinuxDevice{...}` literal at :49 (switch to keyed fields); `getPartitionsFromDir(blockDir, name)` :73 is the injectable-root precedent.
+- `GetDiskUsage1`: usage.go:372; sums into `total` at :440-453; `(*usage)["total"]` set at :465. The device list is built with `total` appended at usage.go:337-351.
+- Summarizer excludes/appends `total` at summarizer.go:304-310.
+
+The 7 remaining decision points above are unchanged and their recommendations still hold.

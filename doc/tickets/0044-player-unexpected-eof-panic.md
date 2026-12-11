@@ -35,36 +35,41 @@ panicking.
 - Complexity: medium
 - Mechanical fix: no
 - Requires user decision: yes
-- Affected files: 3-4 (core/cmd/perfmonger-core/{player/player.go,summarizer/summarizer.go,plotformatter/plotformatter.go}; tests/test_play.py and Go tests)
+- Affected files: 4-6 (core/cmd/perfmonger-core/{player/player.go,summarizer/summarizer.go,plotformatter/plotformatter.go}, their *_test.go, tests/test_play.py, tests/test_summary.py/test_plot.py)
 - Fix strategy: worktree
-- Notes: Re-triaged 2026-12-11: still valid; only line numbers drifted. The player's header, first-record and main-loop decodes (player.go:253-292) compare against io.EOF only and panic otherwise, so a truncated .pgr/.pgr.gz panics with io.ErrUnexpectedEOF. The summarizer and plotformatter have the same io.EOF-only checks (summarizer returns the error; plotformatter panics at :361-363). The repo has no ErrUnexpectedEOF precedent, so whether truncation is a clean end, a warning or a distinct non-zero exit, and whether the same policy applies to all three tools, is a user decision.
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: the player panic is already gone (#0020 made RunDirect return errors); the plotformatter panic remains. What is left is the policy decision: a truncated final record currently makes play exit 1 (after streaming the complete records) and summary exit 1 with no output, while plot still panics. Clean end vs warned partial vs distinct error is a user decision, and the same policy should cover all three tools.
 
 ## Implementation Notes
 
-Re-verified 2026-12-11; the bug is unchanged by the ~65 commits since the last triage.
+Re-verified 2026-12-11 on branch fix/low-mechanical-tickets. Corrected: the earlier note that the player panics is stale, #0020 fixed it. The ticket title and Description (panic in the player) are now only accurate for plotformatter.
 
-Current locations:
-- player.go RunDirect: header decodes at :253-258 (cheader) and :265-270 (pheader), first record at :274-278, main loop at :288-292. All compare against `io.EOF` only and otherwise `panic(err)`.
-- summarizer.go: `io.EOF` checks at :108, :115, :125 and :152. A non-EOF error is returned (no panic), so a truncated log discards the whole summary even though all complete records could be summarized.
-- plotformatter.go: `io.EOF` checks at :304, :311, :320 and :361; the loop at :361-363 panics. See #0049/#0050.
-- No `ErrUnexpectedEOF` handling exists anywhere in the repo.
-- `NewPerfmongerLogReader` panics on input shorter than 2 bytes or a bad gzip header (#0018). A truncated gzip stream surfaces as `io.ErrUnexpectedEOF` during Decode.
-- The player streams output, so records before the truncation point are already written when the error occurs. For the player the fix is only about not panicking, warning, and the exit status.
+Observed with lib/exec/perfmonger_linux_amd64 on truncated copies of spec/data/busy100.pgr (2839 bytes, 3 JSON records when played in full):
+- play, cut at 2829 and 2838 bytes (mid last record): stdout has 2 records (all complete ones before the cut), stderr `Error: decode record: unexpected EOF` plus the cobra usage text, exit 1. No panic.
+- play, cut at 1419 bytes (inside the first record): stdout empty, `Error: decode first record: unexpected EOF`, exit 1.
+- play on a truncated .pgr.gz: `decode record: unexpected EOF`, exit 1 (gzip buffering means few or no records were emitted for a small cut).
+- summary, same cuts: exit 1, `Error: unexpected EOF`, no summary output, so the complete records are discarded.
+- plot, cut at 2829: still `panic: unexpected EOF` with a Go stack trace (plotformatter.go:374), exit 2.
+- Existing tests pin the current error behavior: player_test.go `TestRunDirectTruncatedFileReturnsError` (expects errors.Is(err, io.ErrUnexpectedEOF), file cut at half) and the pytest `test_play_truncated_file_fails_cleanly` (non-zero exit, no panic). A policy change must update these.
+- The ErrUnexpectedEOF-vs-EOF checks are at player.go:270,282,291,305 (decodes at :269-308), summarizer.go:109,116,126,153, plotformatter.go:314,321,330,371 (panic at :374). Line numbers verified against HEAD.
+- Side note: runtime errors still print the cobra usage text (play, summary); #0028 only fixed this for live.
 
-Options:
-- A: treat `io.ErrUnexpectedEOF` like `io.EOF` in all three tools and stop. Silent; scripts cannot detect a partial log.
-- A+: as A, plus `warning: truncated log, N records decoded` on stderr. Recommended default; stdout stays pure JSON, consistent with the `# meta:` stderr convention.
-- C: as A+, plus a distinct non-zero exit code. Needs #0020 (player RunDirect returns error) and a code value.
-- B: distinguish record-boundary from mid-record truncation. gob does not expose this; not worth it.
+Options (policy):
+- Keep (E): the current behavior is a defensible answer for play (records streamed, error reported, exit 1). Then the remaining work is only summary (optionally summarize the decoded records) and the plotformatter panic -> returned error. Smallest change.
+- A: treat io.ErrUnexpectedEOF in the record loop as end of log (exit 0, silent). Scripts cannot detect a partial log.
+- A+ (previously recommended): as A, plus `warning: truncated log` on stderr, exit 0. stdout stays pure JSON, consistent with the `# meta:` stderr convention.
+- C: records are emitted, a warning is printed, and a distinct non-zero exit code is used. Distinct exit codes have no precedent in the CLI (cobra returns 1), so the value must be chosen. #0020 is already done, so there is no sequencing dependency any more.
+- B (record-boundary vs mid-record distinction) is not feasible with gob, skip.
 
-Suggested plan (pending the decision):
-1. Add a helper such as `IsTruncated(err) bool` in core/internal/perfmonger, true for `io.ErrUnexpectedEOF`.
-2. Player: in the main loop, if truncated, warn on stderr, break and flush. For header and first-record decodes, return an error (a header-truncated log has no usable data).
-3. Summarizer: when truncated in the loop, summarize what was decoded and warn. Keep returning the error for headers or the first record.
-4. Plotformatter: replace the panic with the same break and warning, making sure temp files are still finalized (coordinate with #0049/#0050).
-5. Tests: truncate a golden .pgr and .pgr.gz from spec/data at an arbitrary offset; assert no panic, the expected record count and the stderr warning (tests/test_play.py and Go unit tests).
+Whatever is chosen, header and first-record truncation stays an error (no usable data).
+
+Suggested plan once the policy is set:
+1. Helper in core/internal/perfmonger, e.g. `IsTruncated(err) bool` = errors.Is(err, io.ErrUnexpectedEOF).
+2. Player: handle it in the main loop only (break, warn/exit per policy); keep header/first-record errors.
+3. Summarizer: in the loop, on truncation summarize the decoded records and warn.
+4. Plotformatter: replace the panic at :374 with the same handling, or at least return an error; make sure the temp files are still flushed (see #0049/#0050).
+5. Tests: update TestRunDirectTruncatedFileReturnsError and test_play_truncated_file_fails_cleanly; add tests for truncated .pgr and .pgr.gz for play, summary and plot (record count, stderr text, exit code).
 
 Decision points for the user:
-1. Clean end, warned partial, or warned partial with a distinct exit code (A, A+ or C)?
-2. If C, the exit code value and sequencing with #0020.
-3. Apply the same policy to the summarizer and plotformatter (recommended) or the player only?
+1. Keep exit 1 with an error (E), clean exit 0 silent (A), exit 0 with a stderr warning (A+), or a warning with a distinct exit code (C)?
+2. If C, which exit code?
+3. Apply the same policy to summary and plot (recommended)? At minimum plot's panic should become an error.

@@ -34,34 +34,33 @@ panics/Inf tickets, which are the failures most likely to be masked here.
 - Complexity: medium
 - Mechanical fix: no
 - Requires user decision: yes
-- Affected files: 2-3 (core/cmd/perfmonger-core/summarizer/summarizer.go, summarizer_test.go; possibly core/internal/perfmonger/usage.go and tests/test_summary.py)
+- Affected files: 2-3 (core/cmd/perfmonger-core/summarizer/summarizer.go, summarizer_test.go; possibly core/internal/perfmonger/usage.go)
 - Fix strategy: worktree
-- Notes: Re-triaged 2026-12-11: still valid; summarizer.go:176-199 still chains the four Get*Usage errors into one `err` and discards it. The earlier fail-hard recommendation would regress ordinary inputs: a one-record log (interval 0) makes GetInterruptUsage, GetDiskUsage1 and GetNetUsage return "negative/non-positive interval", and present-but-empty sections (containers, a --disk-only filter matching nothing) return "no entries". Separating genuine failures from benign no-data cases is a behavior decision.
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: still valid; summarizer.go:178-200 still chains four Get*Usage errors into one err and discards it (the branch only added defer Close). #0020's convention (return wrapped error, CLI exits 1) covers genuine failures but not this case, because the helpers also return errors on benign valid input (one-record log with interval 0, present-but-empty sections), so fail-hard everywhere would regress working summaries. Which errors are fatal versus 'no data' is still a behavior decision, though Option 2 (fail only on genuine errors) is a clear recommended default.
 
 ## Implementation Notes
 
-Status as of 2026-12-11: still valid. In `RunDirect` (core/cmd/perfmonger-core/summarizer/summarizer.go:176-199), the calls to `GetCpuUsage`, `GetInterruptUsage`, `GetDiskUsage1` and `GetNetUsage` assign to one `err`, then `_ = err`. #0045-#0047 added guards inside `GetInterruptUsage` but did not touch this flow. #0022 (writeJSON returns its error) is a precedent for returning errors from this file.
+Status as of 2026-12-11 (re-verified on branch `fix/low-mechanical-tickets`): still valid. The branch only added `defer Close()` in summarizer.go (#0019); the flow is unchanged. Line numbers have moved: in `RunDirect` (core/cmd/perfmonger-core/summarizer/summarizer.go) the four calls are at L178 (`GetCpuUsage`), L182 (`GetInterruptUsage`), L189 (`GetDiskUsage1`), L196 (`GetNetUsage`) and `_ = err` is at L200 (the earlier notes cited L176-199, which is stale by about 2-4 lines).
 
-Errors each helper can still return (core/internal/perfmonger/usage.go):
-- `GetCpuUsage` (L185): only "uptime difference is negative" (L159). A zero uptime diff yields zeros (L144-157). Genuine anomaly only; does not occur in normal input, including one-record logs.
-- `GetInterruptUsage` (L218): "No interrupt stat entries" (L220), "negative interval" (L225, includes interval == 0), "Intr stat format changed" (L246, L252).
-- `GetDiskUsage1` (L372): "negative interval" (L378, includes 0) and "no DiskEntry" (L382). `ReadDiskStats` creates `record.Disk` even when the filter leaves no entries.
-- `GetNetUsage` (L474): "no entries" (L476, only when both sides are empty) and "Non-positive interval" (L483, includes 0).
+Project convention after #0020 (checked): `player.RunDirect` now returns a wrapped error for every failure and `perfmonger play` exits 1; record/summary already follow this, and #0022 made writeJSON return its error. So "return `fmt.Errorf("...: %w", err)` for genuine failures, CLI exits 1" is the established convention and is not in question. It does not settle this ticket, because the player's failures were all genuine (bad file, bad gob, truncation). Here several of the helper errors fire on ordinary valid input, so the convention cannot simply be applied to all four calls.
 
-Normal inputs that hit these errors:
-- A one-record log (covered by `TestRunDirectOneRecordInterval`) has first == last record, so the interval is 0; with Interrupt, Disk or Net data present, three helpers return errors.
-- A present but empty section (container without interrupts or disks) returns the "no entries" errors. Net recording is off by default, so this mostly affects Disk and Interrupt.
-- Strict fail-hard (the old Option 1) would turn these working summaries into failures, and `perfmonger summary` would exit non-zero. The old "recommended" label on Option 1 no longer holds.
+Errors each helper can return (core/internal/perfmonger/usage.go, re-verified):
+- `GetCpuUsage`: "uptime difference is negative" (L159). Genuine anomaly only.
+- `GetInterruptUsage`: "No interrupt stat entries" (L220), "negative interval" (L225, also interval == 0), "Intr stat format changed" (L246, L252).
+- `GetDiskUsage1`: "negative interval" (L378, also 0), "no DiskEntry" (L382).
+- `GetNetUsage`: "no entries" (L476), "Non-positive interval" (L483, also 0).
+
+Benign inputs that hit these: a one-record log (`TestRunDirectOneRecordInterval`) has interval 0, so Interrupt/Disk/Net helpers return errors; a present-but-empty section (container without interrupts or disks, or a --disk-only filter matching nothing) returns "no entries". Strict fail-hard would make `perfmonger summary` exit non-zero for these working summaries.
 
 Options:
-1. Fail-hard on every error. Simple and consistent with #0022, but regresses the cases above.
-2. Fail-hard on genuine errors only (negative CPU uptime, "format changed", negative interval between distinct records); treat empty sections and an interval of 0 in a one-record log as "no data" and omit that section as today. Needs a guard in the summarizer or sentinel errors from usage.go (for example `ErrNoData`, checked with `errors.Is`). Most behavior-preserving.
-3. Warn per helper on stderr and continue with a nil usage pointer. No regressions, but noisy for benign cases unless filtered as in Option 2; the pager may hide the warnings.
-4. Accumulate errors into an "errors" JSON key. Changes the output schema; not recommended without an explicit request.
+1. Fail-hard on every error. Matches the #0020/#0022 convention literally but regresses the benign cases above.
+2. (Recommended default) Fail-hard on genuine errors only (negative CPU uptime, "Intr stat format changed", negative interval between distinct records); treat empty sections and interval 0 in a one-record log as "no data" and omit the section as today. Either guard in the summarizer (skip when `fst_record.Time.Equal(lst_record.Time)`, skip empty sections) or add sentinel errors in usage.go (for example `ErrNoData`, checked with `errors.Is`). Most behavior-preserving and follows the convention for real failures.
+3. Warn on stderr per helper and continue with a nil usage pointer. No exit-code change, but noisy unless filtered as in Option 2.
+4. Accumulate errors into an "errors" JSON key. Changes the output schema; not recommended.
 
-If Option 2 is chosen: check `err` right after each call; return `fmt.Errorf("cpu usage: %w", err)` (and similar) for genuine errors and drop `_ = err`; skip benign cases (`fst_record.Time.Equal(lst_record.Time)` or empty sections). Tests in summarizer_test.go: a one-record log with Disk/Interrupt/Net data still succeeds (extend `writeOneRecordLog`); a two-record log with reversed times returns an error; an empty-Disk log succeeds with no "disk" key. Run `go test ./...` and tests/test_summary.py.
+If Option 2 is chosen: check `err` right after each call, return wrapped errors (`cpu usage: %w` etc.), drop `_ = err`. Tests in summarizer_test.go: a one-record log with Disk/Interrupt/Net data still succeeds (extend `writeOneRecordLog`); a two-record log with reversed times returns an error; an empty-Disk log succeeds with no "disk" key. Run `go test ./...` in core/ and tests/test_summary.py.
 
 Decision points for the user:
-- Fail-hard on all errors, only on genuine ones, or warn and continue?
+- Option 1, 2, 3 or 4 (recommended: 2)?
 - Is a non-zero exit for a damaged log acceptable, given that summaries are best-effort today?
-- Signal benign "no data" with sentinel errors in usage.go, or filter in the summarizer?
+- Signal benign "no data" via sentinel errors in usage.go (touches the internal package) or filter in the summarizer?

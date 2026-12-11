@@ -7,7 +7,6 @@ created: 2026-08-05
 updated: 2026-12-11
 ---
 
-
 ## Description
 
 Split out from [#0057](0057-gpu-usage-external-tool-integration.md) (nvidia-smi
@@ -185,23 +184,26 @@ setup shared with #0057's `tools/gpu-smoke.sh`.
 - Complexity: low
 - Mechanical fix: no
 - Requires user decision: yes
-- Affected files: ~6-10 (spec/data/gpu/*.csv, *_version.txt, *_interval-probe.txt; possibly tools/capture-nvidia-smi-fixtures.sh; a note in #0057)
+- Affected files: ~6-10 (spec/data/gpu/*.csv, *_version.txt, *_interval-probe.txt; optionally tools/capture-nvidia-smi-fixtures.sh; a note in #0057)
 - Fix strategy: worktree
-- Notes: First triage 2026-12-11. Commit 48d4d9b added tools/capture-nvidia-smi-fixtures.sh, which automates Procedure steps 3-7 and carries a runbook for steps 1, 2 and 9. Still missing: the fixtures, the measured minimum `-l` interval and the multi-GPU/MIG captures. All of them need a run on real NVIDIA hardware that this GPU-less devcontainer cannot provide, so the user has to provision a paid cloud GPU and run the script. Recommend marking the ticket `blocked` until the capture exists. #0057 can proceed meanwhile against a provisional hand-authored stub.
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: Nothing on this branch affects the ticket. The capture script exists, but the fixtures, the measured minimum `-l` interval and any multi-GPU/MIG captures still need a run on a real NVIDIA GPU. This host has no GPU (`nvidia-smi` absent, no `/dev/nvidia*`). The user must provision a cloud GPU and run the script, and must also decide whether to mark the ticket `blocked` meanwhile.
 
 ## Implementation Notes
 
-**Already done (commit 48d4d9b):** `tools/capture-nvidia-smi-fixtures.sh` automates Procedure steps 3-7.
+**Already done (commit 48d4d9b):** `tools/capture-nvidia-smi-fixtures.sh` automates Procedure steps 3-7 (`bash -n` passes on HEAD).
 - It uses the canonical Tier 1 `--query-gpu` string in both format variants.
-- It captures four scenarios: idle, with-header, na-sample (it appends `fan.speed` to force `[N/A]`) and streaming (`-lms 250`, 30 s).
+- It captures four scenarios: idle, with-header, na-sample (it appends an extra field, default `fan.speed`, to force `[N/A]`) and streaming (`-lms 250`, 30 s).
 - It writes a version stamp and an interval probe at 50, 100, 250 and 500 ms and 1 s, with median deltas.
 - Outputs are named `spec/data/gpu/nvidia-smi_<driver>_<scenario>.csv`. An optional `--load` starts a torch load generator.
 - The script header holds the runbook for steps 1, 2 and 9.
+- Correction to the earlier notes: the script already has a `--na-field FIELD` option, so the suggested "add a `--na-field` fallback" is done.
 
-**Not done:**
-- `spec/data/gpu/` does not exist and no fixtures are committed. (`tests/stubs/` belongs to #0057.)
+**Not done (verified on HEAD):**
+- `spec/data/gpu/` does not exist and no fixtures are committed. (`tests/stubs/` belongs to #0057 and does not exist either.)
 - The minimum `-l` interval has not been measured, recorded or handed back to #0057.
 - No multi-GPU or MIG capture exists, and the script has no code for them. Procedure step 5 expects `multi-gpu.csv` / `mig.csv`, so they need a manual copy or a `--scenario-suffix` option.
+
+**This host has no GPU:** `nvidia-smi` is not on `PATH` and there is no `/dev/nvidia*`. The capture cannot run here. The branch changes (#0016, #0019, #0020, #0028, ...) do not touch this ticket.
 
 **Only the user can do:**
 1. Provision a GPU instance (default: AWS g4dn.xlarge with a Deep Learning AMI).
@@ -210,10 +212,11 @@ setup shared with #0057's `tools/gpu-smoke.sh`.
 4. Copy `spec/data/gpu/` back, commit it, and tear the instance down (step 9).
 
 **Decision points:**
+- Should the ticket move to `blocked` until a real-GPU run exists? Recommended: yes, since nothing more can be done without hardware. The alternative is to leave it `open` as a reminder.
 - Instance and driver set. A single T4 is the minimum. A second driver and multi-GPU/MIG cost extra and could become a follow-up ticket.
-- Whether `fan.speed` really reads `[N/A]` on the chosen GPU. If it does not, pick another field (a `--na-field` fallback could be added).
+- Whether `fan.speed` really reads `[N/A]` on the chosen GPU. If it does not, rerun with `--na-field`.
 - Whether the `[N/A]` sample should use the canonical query or the extended one. The script currently adds a column, so #0057's parser would also need a test against that extra-column shape.
 
-**Offline work an agent can still do (optional, small):** run `bash -n` and `shellcheck` on the script, add a how-to-run note, add a `--na-field` fallback, and keep the script's `QUERY` in sync with #0057 once #0057 fixes its invocation.
+**Offline work an agent can still do (optional, small):** run `shellcheck` on the script, add a how-to-run note, and keep the script's `QUERY` in sync with #0057 once #0057 fixes its invocation.
 
 **After the user's capture** the rest is mechanical: commit the CSVs, write the interval-floor result into #0057's Implementation Notes, and resolve this ticket.

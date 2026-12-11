@@ -198,7 +198,7 @@ in a separate ticket once the shape is agreed.
 - Requires user decision: yes
 - Affected files: ~8-10 (new core/internal/perfmonger/sysinfo_linux.go + test; perfmonger.go; recorder/recorder.go; cmd/perfmonger/record.go; player/player.go; summarizer/summarizer.go; tests/test_sysinfo.py; README)
 - Fix strategy: worktree
-- Notes: Re-triaged 2026-12-11: still a design ticket with open questions, though #0064 (9548f8c) narrowed them. #0064 added `CommonHeader.Meta map[string]string` as a plain additive gob field and verified two-way compatibility, so a SchemaVersion is no longer needed for compatibility. No automatic system metadata is recorded yet; only Platform/Hostname/StartTime/Meta (recorder.go:628). Storage shape, opt-out, display and Tier 2 scope still need the user.
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: still a design ticket; the branch changes (#0033 fingerprint readFile, #0016/#0028 record.go/recorder.go) do not affect the plan because it does not reuse fingerprint collectors (the existing plan uses new file-read helpers in core/internal/perfmonger). Only line references moved (header setup now recorder.go:628, Encode calls at 764/769). Storage shape, opt-out, display and Tier 2 scope still need the user.
 
 ## Implementation Notes
 
@@ -227,3 +227,11 @@ in a separate ticket once the shape is agreed.
 7. Version string: record the build-time perfmonger version (#0059), or skip it. Recommended: record it.
 
 Once decisions 1-5 are settled, the implementation is mechanical and can go into one follow-up implementation ticket.
+
+**Branch refresh (2026-12-11, fix/low-mechanical-tickets).** The plan above is still valid. Checked against HEAD:
+- #0033 changed `readFile` in core/cmd/perfmonger/fingerprint.go (no longer records ErrNotExist/ErrPermission). The plan does not reuse the fingerprint collectors, and they live in package main of cmd/perfmonger, so the new sysinfo collector in core/internal/perfmonger stays independent. Keep the plan's own policy: every read non-fatal, return "" on error. If someone later wants to share code with fingerprint, note that fingerprint now treats a missing file as not-an-error.
+- #0016/#0028 touched record.go and recorder.go only in session-file cleanup and comments; no effect on header construction.
+- Corrected line references: `cheader := &ss.CommonHeader{...Meta: meta}` is at recorder.go:628 (meta parsed at :622); `enc.Encode(cheader)` / `enc.Encode(platform_header)` at recorder.go:764 and :769; `MetaArgs` option at recorder.go:58 and its passthrough in record.go:423 and flag at record.go:516 (model for a `--no-sysinfo` flag). CommonHeader is at core/internal/perfmonger/perfmonger.go:38.
+- Detail for decision 7 (version string): `VERSION` is a `var` in package main (core/cmd/perfmonger/main.go), set by -ldflags, so the recorder package cannot import it. It must be passed through a new `RecorderOption` field (like MetaArgs) and through the `--background` re-exec.
+
+Decisions 1-7 are unchanged and still need the user; recommendations stay as listed.
