@@ -307,3 +307,151 @@ func TestRunPlotFormatTmpFileCreateFailureReturnsError(t *testing.T) {
 		t.Fatalf("expected a temp file creation error, got: %v", runErr)
 	}
 }
+
+// writeCraftedLog writes a gob log made of the two headers and the given
+// records, and returns a CmdOption that formats it into a fresh directory.
+func writeCraftedLog(t *testing.T, recs ...*ss.StatRecord) *CmdOption {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "crafted.pgr")
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := gob.NewEncoder(f)
+	if err := enc.Encode(&ss.CommonHeader{StartTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(&ss.PlatformHeader{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if err := enc.Encode(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &CmdOption{
+		DiskFile:       filepath.Join(dir, "disk.dat"),
+		CpuFile:        filepath.Join(dir, "cpu.dat"),
+		MemFile:        filepath.Join(dir, "mem.dat"),
+		PerfmongerFile: logPath,
+	}
+}
+
+// runNoPanic runs runPlotFormat and fails the test if it panics.
+func runNoPanic(t *testing.T, opt *CmdOption) error {
+	t.Helper()
+	var runErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("runPlotFormat panicked: %v", r)
+			}
+		}()
+		_, runErr = runPlotFormat(opt)
+	}()
+	return runErr
+}
+
+// TestRunPlotFormatDiskUsageErrorReturnsError verifies that a disk usage
+// computation failure (here: records without any disk entry) is returned as an
+// error instead of a panic.
+func TestRunPlotFormatDiskUsageErrorReturnsError(t *testing.T) {
+	t0 := time.Now()
+	opt := writeCraftedLog(t,
+		&ss.StatRecord{Time: t0, Cpu: &ss.CpuStat{}, Disk: &ss.DiskStat{}},
+		&ss.StatRecord{Time: t0.Add(time.Second), Cpu: &ss.CpuStat{}, Disk: &ss.DiskStat{}},
+	)
+	err := runNoPanic(t, opt)
+	if err == nil || !strings.Contains(err.Error(), "compute disk usage") {
+		t.Fatalf("expected a disk usage error, got: %v", err)
+	}
+}
+
+// TestRunPlotFormatCpuUsageErrorReturnsError verifies that a CPU usage
+// computation failure (here: a CPU time counter that goes backwards) is
+// returned as an error instead of a panic.
+func TestRunPlotFormatCpuUsageErrorReturnsError(t *testing.T) {
+	t0 := time.Now()
+	disk := func() *ss.DiskStat {
+		return &ss.DiskStat{Entries: []*ss.DiskStatEntry{{Name: "sda"}}}
+	}
+	opt := writeCraftedLog(t,
+		&ss.StatRecord{Time: t0, Disk: disk(),
+			Cpu: &ss.CpuStat{All: ss.CpuCoreStat{User: 1000}}},
+		&ss.StatRecord{Time: t0.Add(time.Second), Disk: disk(),
+			Cpu: &ss.CpuStat{}},
+	)
+	err := runNoPanic(t, opt)
+	if err == nil || !strings.Contains(err.Error(), "compute cpu usage") {
+		t.Fatalf("expected a cpu usage error, got: %v", err)
+	}
+}
+
+// TestRunPlotFormatPerFileTmpErrorsReturnError verifies that failures to
+// create or read back the per-device and per-core temp files are returned as
+// errors, for each kind of temp file.
+func TestRunPlotFormatPerFileTmpErrorsReturnError(t *testing.T) {
+	root := findRepoRoot(t)
+	pgr := filepath.Join(root, "spec", "data", "busy100.pgr")
+	isCore := func(name string) bool {
+		return strings.HasPrefix(filepath.Base(name), "perfmonger-core")
+	}
+	isMem := func(name string) bool {
+		return strings.HasPrefix(filepath.Base(name), "perfmonger-mem")
+	}
+	injected := fmt.Errorf("injected failure")
+
+	cases := []struct {
+		name string
+		fail func(name string) bool // true: fail for this temp file
+		read bool                   // inject into the read seam
+		want string
+	}{
+		{"create cpu", isCore, false, "create temp file for cpu core"},
+		{"create disk", func(n string) bool { return !isCore(n) && !isMem(n) }, false, "create temp file for disk"},
+		{"read cpu", isCore, true, "read cpu temp file"},
+		{"read disk", func(n string) bool { return !isCore(n) && !isMem(n) }, true, "read disk temp file"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origCreate, origRead := createTmpFile, readTmpFile
+			defer func() { createTmpFile, readTmpFile = origCreate, origRead }()
+			if c.read {
+				readTmpFile = func(path string) ([]byte, error) {
+					if c.fail(path) {
+						return nil, injected
+					}
+					return origRead(path)
+				}
+			} else {
+				createTmpFile = func(dir, pattern string) (*os.File, error) {
+					if c.fail(pattern) {
+						return nil, injected
+					}
+					return origCreate(dir, pattern)
+				}
+			}
+
+			tmpDir := t.TempDir()
+			t.Setenv("TMPDIR", tmpDir)
+			outDir := t.TempDir()
+			opt := &CmdOption{
+				DiskFile:       filepath.Join(outDir, "disk.dat"),
+				CpuFile:        filepath.Join(outDir, "cpu.dat"),
+				MemFile:        filepath.Join(outDir, "mem.dat"),
+				PerfmongerFile: pgr,
+			}
+			err := runNoPanic(t, opt)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("expected an error containing %q, got: %v", c.want, err)
+			}
+			if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+				t.Errorf("temp files leaked: %v", left)
+			}
+		})
+	}
+}

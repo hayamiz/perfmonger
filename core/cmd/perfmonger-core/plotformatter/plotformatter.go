@@ -200,6 +200,18 @@ var closeTmpFile = func(f *os.File) error {
 	return f.Close()
 }
 
+// createTmpFile creates a temp file. It is a package-level seam so tests can
+// inject a creation failure for a specific kind of temp file.
+var createTmpFile = func(dir, pattern string) (*os.File, error) {
+	return ioutil.TempFile(dir, pattern)
+}
+
+// readTmpFile reads back a temp file. It is a package-level seam so tests can
+// inject read failures.
+var readTmpFile = func(path string) ([]byte, error) {
+	return ioutil.ReadFile(path)
+}
+
 // flushWriter flushes a buffered writer. It is a package-level seam so tests
 // can inject a Flush failure (e.g. a full disk / I/O error) and verify the
 // error is propagated rather than silently dropped.
@@ -221,7 +233,7 @@ func makeDiskDatTmpFile(dname string, idx int) (*DiskDatTmpFile, error) {
 	ret.Name = dname
 	ret.Idx = idx
 
-	f, err := ioutil.TempFile("", "perfmonger-"+dname)
+	f, err := createTmpFile("", "perfmonger-"+dname)
 	if err != nil {
 		return nil, fmt.Errorf("create temp file for disk %q: %w", dname, err)
 	}
@@ -250,7 +262,7 @@ func makeCpuDatTmpFile(coreid int) (*CpuDatTmpFile, error) {
 	ret := new(CpuDatTmpFile)
 	ret.CoreId = coreid
 
-	f, err := ioutil.TempFile("", fmt.Sprintf("perfmonger-core%d-", coreid))
+	f, err := createTmpFile("", fmt.Sprintf("perfmonger-core%d-", coreid))
 	if err != nil {
 		return nil, fmt.Errorf("create temp file for cpu core %d: %w", coreid, err)
 	}
@@ -497,7 +509,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 			return nil, fmt.Errorf("internal error: no data file for device %q", dev.Name)
 		}
 
-		content, err := ioutil.ReadFile(disk_dat.Path)
+		content, err := readTmpFile(disk_dat.Path)
 		if err != nil {
 			return nil, fmt.Errorf("read disk temp file for device %q: %w", dev.Name, err)
 		}
@@ -517,7 +529,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 			return nil, fmt.Errorf("failed to flush cpu data for core %d: %v", cpu_dat.CoreId, err)
 		}
 
-		content, err := ioutil.ReadFile(cpu_dat.Path)
+		content, err := readTmpFile(cpu_dat.Path)
 		if err != nil {
 			return nil, fmt.Errorf("read cpu temp file for core %d: %w", cpu_dat.CoreId, err)
 		}
