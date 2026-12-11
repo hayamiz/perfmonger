@@ -240,6 +240,16 @@ func RunDirect(option *PlayerOption) error {
 // runDirect is RunDirect with the output destination made explicit so that
 // tests can capture the JSON stream and inject write failures.
 func runDirect(option *PlayerOption, stdout io.Writer) error {
+	// Compile --disk-only here for callers (e.g., cobra) that set DiskOnly as
+	// a string without populating DiskOnlyRegex.
+	if option.DiskOnlyRegex == nil && option.DiskOnly != "" {
+		re, err := regexp.Compile(option.DiskOnly)
+		if err != nil {
+			return fmt.Errorf("invalid --disk-only regex %q: %w", option.DiskOnly, err)
+		}
+		option.DiskOnlyRegex = re
+	}
+
 	var in *os.File
 	var out *bufio.Writer
 

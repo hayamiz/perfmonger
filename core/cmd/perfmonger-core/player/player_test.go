@@ -146,6 +146,61 @@ func TestRunInvalidDiskOnlyRegexReturnsError(t *testing.T) {
 	}
 }
 
+func TestRunDirectInvalidDiskOnlyReturnsError(t *testing.T) {
+	opt := NewPlayerOption()
+	opt.Logfile = sampleLog
+	opt.DiskOnly = "("
+
+	var out bytes.Buffer
+	err := runDirect(opt, &out)
+	if err == nil {
+		t.Fatal("expected an error for an invalid DiskOnly regex, got nil")
+	}
+	if !strings.Contains(err.Error(), "invalid --disk-only regex") {
+		t.Errorf("unexpected error message: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("expected no output, got %d bytes", out.Len())
+	}
+}
+
+func TestRunDirectDiskOnlyFiltersDevices(t *testing.T) {
+	cases := []struct {
+		pattern string
+		want    []string
+	}{
+		{"^sda1$", []string{"sda1"}},
+		{"nomatch_zzz", []string{}},
+	}
+	for _, c := range cases {
+		opt := NewPlayerOption()
+		opt.Logfile = sampleLog
+		opt.DiskOnly = c.pattern
+
+		var out bytes.Buffer
+		if err := runDirect(opt, &out); err != nil {
+			t.Fatalf("%q: unexpected error: %v", c.pattern, err)
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) == 0 || lines[0] == "" {
+			t.Fatalf("%q: expected output", c.pattern)
+		}
+		for _, line := range lines {
+			var rec struct {
+				Disk struct {
+					Devices []string `json:"devices"`
+				} `json:"disk"`
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("%q: bad JSON: %v", c.pattern, err)
+			}
+			if strings.Join(rec.Disk.Devices, ",") != strings.Join(c.want, ",") {
+				t.Errorf("%q: devices = %v, want %v", c.pattern, rec.Disk.Devices, c.want)
+			}
+		}
+	}
+}
+
 func TestRunDirectCorruptGzipTrailerReturnsError(t *testing.T) {
 	data, err := os.ReadFile(sampleLog + ".gz")
 	if err != nil {

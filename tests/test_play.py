@@ -65,3 +65,40 @@ def test_play_truncated_file_fails_cleanly(tmp_path):
     truncated.write_bytes(data[: len(data) // 2])
     result = run_perfmonger("play", str(truncated))
     _assert_clean_failure(result)
+
+
+def test_play_invalid_disk_only_regex_fails_cleanly():
+    """Should exit non-zero without output or panic for an invalid --disk-only regex."""
+    result = run_perfmonger(
+        "play", "--disk-only", "(", str(DATA_DIR / "busy100.pgr")
+    )
+    _assert_clean_failure(result)
+    assert "invalid --disk-only regex" in result.stderr
+    assert result.stdout == ""
+
+
+def _disk_devices(stdout):
+    return [json.loads(line)["disk"]["devices"] for line in stdout.splitlines()]
+
+
+def test_play_disk_only_keeps_matching_device():
+    """Should keep only the device that matches --disk-only."""
+    result = run_perfmonger(
+        "play", "--disk-only", "^sda1$", str(DATA_DIR / "busy100.pgr")
+    )
+    assert result.returncode == 0
+    devices = _disk_devices(result.stdout)
+    assert len(devices) == 3
+    assert all(d == ["sda1"] for d in devices)
+
+
+def test_play_disk_only_without_match_shows_no_devices():
+    """Should show no sda* devices when --disk-only matches nothing."""
+    result = run_perfmonger(
+        "play", "--disk-only", "nomatch_zzz", str(DATA_DIR / "busy100.pgr")
+    )
+    assert result.returncode == 0
+    devices = _disk_devices(result.stdout)
+    assert len(devices) == 3
+    assert all(d == [] for d in devices)
+    assert "sda" not in result.stdout
