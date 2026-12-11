@@ -207,6 +207,15 @@ var flushWriter = func(w *bufio.Writer) error {
 	return w.Flush()
 }
 
+// closeAndRemoveTmpFile closes a temp file exactly once (through the
+// closeTmpFile seam) and then removes it from disk. It is deferred at creation
+// time so every exit path, including panics, releases the handle and the file.
+// The success path may already have removed the file; that error is ignored.
+func closeAndRemoveTmpFile(f *os.File, path string) {
+	closeTmpFile(f)
+	os.Remove(path)
+}
+
 func makeDiskDatTmpFile(dname string, idx int) *DiskDatTmpFile {
 	ret := new(DiskDatTmpFile)
 	ret.Name = dname
@@ -400,7 +409,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 			if !ok {
 				disk_dat = makeDiskDatTmpFile(dname, didx)
 				disk_dat_files[dname] = disk_dat
-				defer closeTmpFile(disk_dat.File)
+				defer closeAndRemoveTmpFile(disk_dat.File, disk_dat.Path)
 
 				disk_dat.Writer.WriteString("\n\n\n")
 				disk_dat.Writer.WriteString("# device: " + disk_dat.Name + "\n")
@@ -435,7 +444,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 			if cpu_dat == nil {
 				cpu_dat = makeCpuDatTmpFile(coreid)
 				cpu_dat_files[coreid] = cpu_dat
-				defer closeTmpFile(cpu_dat.File)
+				defer closeAndRemoveTmpFile(cpu_dat.File, cpu_dat.Path)
 
 				cpu_dat.Writer.WriteString(fmt.Sprintf("\n\n\n# core: %d\n", coreid))
 				cpu_dat.Writer.WriteString("# elapsed_time\t%usr\t%nice\t%sys\t%iowait\t%hardirq\t%softirq\t%steal\t%guest\t%idle\n")

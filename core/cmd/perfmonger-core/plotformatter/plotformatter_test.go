@@ -145,3 +145,79 @@ func TestRunPlotFormatPropagatesFlushError(t *testing.T) {
 		t.Errorf("error %q does not wrap the underlying flush error %q", err, wantErr)
 	}
 }
+
+// listPerfmongerTmpFiles returns the perfmonger-* temp files left in dir.
+func listPerfmongerTmpFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, "perfmonger-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
+}
+
+// TestRunPlotFormatRemovesTmpFilesOnFlushError verifies that the temp files
+// created while formatting are removed when runPlotFormat returns early
+// through an injected flush failure.
+func TestRunPlotFormatRemovesTmpFilesOnFlushError(t *testing.T) {
+	root := findRepoRoot(t)
+	pgr := filepath.Join(root, "spec", "data", "busy100.pgr")
+
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	orig := flushWriter
+	flushWriter = func(w *bufio.Writer) error {
+		return fmt.Errorf("injected flush failure")
+	}
+	defer func() { flushWriter = orig }()
+
+	outDir := t.TempDir()
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: pgr,
+	}
+	if _, err := runPlotFormat(opt); err == nil {
+		t.Fatal("expected an error from the injected flush failure")
+	}
+	if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+		t.Errorf("temp files leaked after a flush error: %v", left)
+	}
+}
+
+// TestRunPlotFormatRemovesTmpFilesOnPanic verifies that the temp files are
+// removed when a decode error panics after they were created: a log that is
+// cut off in the middle of a record.
+func TestRunPlotFormatRemovesTmpFilesOnPanic(t *testing.T) {
+	root := findRepoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, "spec", "data", "busy100.pgr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	logPath := filepath.Join(outDir, "truncated.pgr")
+	if err := os.WriteFile(logPath, data[:len(data)-20], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: logPath,
+	}
+
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = runPlotFormat(opt)
+	}()
+
+	if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+		t.Errorf("temp files leaked after a panic: %v", left)
+	}
+}
