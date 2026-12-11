@@ -230,8 +230,9 @@ func writeRecord(out *bufio.Writer, str string) error {
 
 // RunDirect executes the player with the provided PlayerOption directly
 // This avoids the double conversion: PlayerOption -> args -> parseArgs -> PlayerOption
-// Failures to open or decode the log are returned as errors. A broken pipe on
-// stdout (for example "| head") is a clean exit and returns nil.
+// Failures to open or decode the log are returned as errors. EPIPE from a
+// non-stdout writer is a clean exit and returns nil; on the real CLI, a broken
+// pipe on stdout terminates the process with SIGPIPE instead.
 func RunDirect(option *PlayerOption) error {
 	return runDirect(option, os.Stdout)
 }
@@ -321,7 +322,10 @@ func runDirect(option *PlayerOption, stdout io.Writer) error {
 			err = writeRecord(out, str)
 			if err != nil {
 				if errors.Is(err, syscall.EPIPE) {
-					// The reader went away (for example "| head"): not a failure.
+					// The reader went away: not a failure. This applies to
+					// non-stdout writers (library callers, tests via runDirect).
+					// On the real CLI, the Go runtime turns EPIPE on fd 1 into
+					// SIGPIPE and the process dies before reaching this branch.
 					return nil
 				}
 				return fmt.Errorf("write record: %w", err)

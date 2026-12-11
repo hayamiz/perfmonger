@@ -130,6 +130,21 @@ func TestRunDirectWriteFailureReturnsError(t *testing.T) {
 	}
 }
 
+func TestRunInvalidDiskOnlyRegexReturnsError(t *testing.T) {
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("Run panicked on an invalid --disk-only regex: %v", r)
+			}
+		}()
+		err = Run([]string{"--disk-only", "(", sampleLog})
+	}()
+	if err == nil {
+		t.Fatal("expected an error for an invalid --disk-only regex, got nil")
+	}
+}
+
 func TestRunWithOptionReturnsError(t *testing.T) {
 	opt := NewPlayerOption()
 	opt.Logfile = filepath.Join(t.TempDir(), "missing.pgr")
