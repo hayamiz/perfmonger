@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -214,5 +215,100 @@ func TestRemoveStaleSessionFileKeepsAliveProcess(t *testing.T) {
 
 	if _, err := os.Stat(sf); err != nil {
 		t.Errorf("session file of a live process must survive: %v", err)
+	}
+}
+
+func TestRemoveStaleSessionFileWaitsForLock(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	sf, err := sessionFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := deadPID(t)
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", dead)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the lock that recorder.WriteSessionFile takes.
+	fd, err := syscall.Open(lockFilePath(), syscall.O_RDONLY|syscall.O_CREAT, 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		removeStaleSessionFile(dead)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("removeStaleSessionFile completed while the lock was held")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// A new recorder replaces the stale PID while holding the lock.
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("removeStaleSessionFile did not complete after the lock was released")
+	}
+	if _, err := os.Stat(sf); err != nil {
+		t.Errorf("session file written under the lock must survive: %v", err)
+	}
+}
+
+func TestGetRunningSessionPIDRemovesDeadSession(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	sf, err := sessionFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := deadPID(t)
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", dead)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newRecordCommandStruct()
+	if pid := cmd.getRunningSessionPID(); pid != 0 {
+		t.Errorf("getRunningSessionPID() = %d, want 0 for a dead PID", pid)
+	}
+	if _, err := os.Stat(sf); !os.IsNotExist(err) {
+		t.Errorf("stale session file should be removed, stat err = %v", err)
+	}
+}
+
+func TestRemoveStaleSessionFileKeepsUnparsableContent(t *testing.T) {
+	for name, content := range map[string]string{
+		"garbage": "not-a-pid\n",
+		"empty":   "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			sf, err := sessionFilePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sf, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			removeStaleSessionFile(deadPID(t))
+
+			if _, err := os.Stat(sf); err != nil {
+				t.Errorf("session file with %s content must survive: %v", name, err)
+			}
+		})
 	}
 }
