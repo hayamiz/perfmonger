@@ -3,6 +3,7 @@ package player
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/gob"
 	"encoding/json"
 	"errors"
@@ -142,6 +143,28 @@ func TestRunInvalidDiskOnlyRegexReturnsError(t *testing.T) {
 	}()
 	if err == nil {
 		t.Fatal("expected an error for an invalid --disk-only regex, got nil")
+	}
+}
+
+func TestRunDirectCorruptGzipTrailerReturnsError(t *testing.T) {
+	data, err := os.ReadFile(sampleLog + ".gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The gzip trailer is CRC32 (4 bytes) followed by ISIZE (4 bytes).
+	// Flip a CRC byte so the stream decodes but fails the checksum.
+	data[len(data)-8] ^= 0xff
+	path := filepath.Join(t.TempDir(), "badcrc.pgr.gz")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opt := NewPlayerOption()
+	opt.Logfile = path
+
+	var out bytes.Buffer
+	err = runDirect(opt, &out)
+	if !errors.Is(err, gzip.ErrChecksum) {
+		t.Fatalf("expected gzip.ErrChecksum, got: %v", err)
 	}
 }
 
