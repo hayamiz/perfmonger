@@ -3,6 +3,7 @@ package summarizer
 import (
 	"bytes"
 	"encoding/gob"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,5 +102,22 @@ func TestWriteJSONPropagatesPrinterError(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Fatalf("expected no output on error, got: %q", buf.String())
+	}
+}
+
+// TestRunDirectEmptyLogWrapsErrEmptyLog verifies that the error for a 0-byte
+// log keeps the ErrEmptyLog sentinel reachable through errors.Is.
+func TestRunDirectEmptyLogWrapsErrEmptyLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.pgr")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opt := NewSummaryOption()
+	opt.Logfile = path
+
+	var out bytes.Buffer
+	err := RunDirect(opt, &out)
+	if !errors.Is(err, ss.ErrEmptyLog) {
+		t.Fatalf("err = %v; want ErrEmptyLog", err)
 	}
 }

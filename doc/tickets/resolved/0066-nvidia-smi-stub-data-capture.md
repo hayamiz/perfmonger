@@ -2,11 +2,10 @@
 title: Capture real nvidia-smi output to generate pytest stub fixtures
 type: test
 priority: medium
-status: open
+status: resolved
 created: 2026-08-05
-updated: 2026-08-08
+updated: 2026-12-11
 ---
-
 
 ## Description
 
@@ -179,3 +178,85 @@ setup shared with #0057's `tools/gpu-smoke.sh`.
   hand-authored stub and swap in the captured fixtures once this lands.
 - Reuse the same ephemeral cloud GPU instance as the #0057 Tier 2 smoke test to
   avoid provisioning twice.
+
+## Triage
+
+- Complexity: low
+- Mechanical fix: no
+- Requires user decision: yes
+- Affected files: ~6-10 (spec/data/gpu/*.csv, *_version.txt, *_interval-probe.txt; optionally tools/capture-nvidia-smi-fixtures.sh; a note in #0057)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: Nothing on this branch affects the ticket. The capture script exists, but the fixtures, the measured minimum `-l` interval and any multi-GPU/MIG captures still need a run on a real NVIDIA GPU. This host has no GPU (`nvidia-smi` absent, no `/dev/nvidia*`). The user must provision a cloud GPU and run the script, and must also decide whether to mark the ticket `blocked` meanwhile.
+
+## Implementation Notes
+
+**Already done (commit 48d4d9b):** `tools/capture-nvidia-smi-fixtures.sh` automates Procedure steps 3-7 (`bash -n` passes on HEAD).
+- It uses the canonical Tier 1 `--query-gpu` string in both format variants.
+- It captures four scenarios: idle, with-header, na-sample (it appends an extra field, default `fan.speed`, to force `[N/A]`) and streaming (`-lms 250`, 30 s).
+- It writes a version stamp and an interval probe at 50, 100, 250 and 500 ms and 1 s, with median deltas.
+- Outputs are named `spec/data/gpu/nvidia-smi_<driver>_<scenario>.csv`. An optional `--load` starts a torch load generator.
+- The script header holds the runbook for steps 1, 2 and 9.
+- Correction to the earlier notes: the script already has a `--na-field FIELD` option, so the suggested "add a `--na-field` fallback" is done.
+
+**Not done (verified on HEAD):**
+- `spec/data/gpu/` does not exist and no fixtures are committed. (`tests/stubs/` belongs to #0057 and does not exist either.)
+- The minimum `-l` interval has not been measured, recorded or handed back to #0057.
+- No multi-GPU or MIG capture exists, and the script has no code for them. Procedure step 5 expects `multi-gpu.csv` / `mig.csv`, so they need a manual copy or a `--scenario-suffix` option.
+
+**This host has no GPU:** `nvidia-smi` is not on `PATH` and there is no `/dev/nvidia*`. The capture cannot run here. The branch changes (#0016, #0019, #0020, #0028, ...) do not touch this ticket.
+
+**Only the user can do:**
+1. Provision a GPU instance (default: AWS g4dn.xlarge with a Deep Learning AMI).
+2. Run `tools/capture-nvidia-smi-fixtures.sh --load` on it.
+3. Optionally repeat on a second driver version and on a multi-GPU or MIG instance.
+4. Copy `spec/data/gpu/` back, commit it, and tear the instance down (step 9).
+
+**Decision points:**
+- Should the ticket move to `blocked` until a real-GPU run exists? Recommended: yes, since nothing more can be done without hardware. The alternative is to leave it `open` as a reminder.
+- Instance and driver set. A single T4 is the minimum. A second driver and multi-GPU/MIG cost extra and could become a follow-up ticket.
+- Whether `fan.speed` really reads `[N/A]` on the chosen GPU. If it does not, rerun with `--na-field`.
+- Whether the `[N/A]` sample should use the canonical query or the extended one. The script currently adds a column, so #0057's parser would also need a test against that extra-column shape.
+
+**Offline work an agent can still do (optional, small):** run `shellcheck` on the script, add a how-to-run note, and keep the script's `QUERY` in sync with #0057 once #0057 fixes its invocation.
+
+**After the user's capture** the rest is mechanical: commit the CSVs, write the interval-floor result into #0057's Implementation Notes, and resolve this ticket.
+
+## Resolution
+
+Captured on real hardware on 2026-12-11 and committed on branch `fix/low-mechanical-tickets`.
+
+- 5c0ceaf test(gpu): add nvidia-smi fixtures captured on a Tesla T4
+- 037e53b docs(tickets): record the measured nvidia-smi behaviour in #0057
+
+Environment:
+- An ephemeral AWS `g4dn.xlarge` (1x Tesla T4) in ap-northeast-1, from the AMI "Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.12 (Ubuntu 24.04) 20261205". The driver was 595.112.13 with CUDA 13.2.
+- It was operated only through SSM Run Command: no inbound ports, no SSH key, and a temporary instance profile with `AmazonSSMManagedInstanceCore` only. A shutdown guard (`shutdown -h +120`) was set as a cost backstop.
+- It ran for about 11 minutes (09:52 to 10:03 UTC) at 0.71 USD per hour on demand, and was then stopped.
+- The user terminated it and deleted the security group, instance profile and role through a herdr runbook. The last check found no instance, volume, security group, role or instance profile left.
+
+Delivered (Scope deliverables 1 and 3; deliverable 2, the capture script, was already in 48d4d9b):
+- Fixtures in `spec/data/gpu/`: `nvidia-smi_595.112.13_{version.txt,idle.csv,with-header.csv,na-sample.csv,load-stream.csv,ramp-stream.csv,interval-probe.txt}`, plus a `README.md` that says how each file was made.
+- The script ran twice. `idle.csv` comes from the run without `--load`, because `--load` starts the load before the idle snapshot. The other files come from the `--load` run.
+- `ramp-stream.csv` was added by hand: idle, about 10 s of load, then idle again, with utilization 0 -> 100 -> 74 -> 0. In the `--load` stream, utilization stays at 100 throughout.
+- Interval floor, handed back to #0057: `-lms` is honored down to at least 10 ms (measured 11 ms), and each interval runs about 1 ms long.
+- Other findings recorded in #0057:
+  - `fan.speed` reads `[N/A]` on a T4.
+  - `power.draw` can exceed `power.limit`.
+  - An unknown field exits 2 with `Field "<name>" is not a valid field to query.`
+
+Follow-up the same day (optional Scope items):
+- Second driver and multi-GPU, captured.
+  - Host: a `g4dn.12xlarge` (4x Tesla T4) from the 2025-06 AMI "Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.4.1 (Ubuntu 22.04) 20250623", with driver 570.133.20 and CUDA 12.8. It ran for about 7 minutes (10:23 to 10:30 UTC) at 5.28 USD per hour, and the user terminated it afterwards.
+  - Files: `spec/data/gpu/nvidia-smi_570.133.20_{version.txt,interval-probe.txt,4gpu-idle.csv,4gpu-with-header.csv,4gpu-na-sample.csv,4gpu-load-stream.csv}`.
+  - Results: the CSV format is identical to driver 595, and the interval floor is the same.
+- `tools/capture-nvidia-smi-fixtures.sh` was fixed for this run.
+  - The interval probe, the driver query and the idle check read GPU 0 only (`-i 0`). Before, a multi-GPU host printed one row per GPU on each tick, which made the probe's median delta about 0 ms.
+  - The idle snapshot is now taken before `--load` starts the load.
+- MIG, not captured. `p5.4xlarge` (1x H100) is the cheapest MIG-capable type, and no capacity for it was found. The user had set a limit of about one hour per attempt.
+  - Tokyo: InsufficientInstanceCapacity in ap-northeast-1c (the only Tokyo AZ that offers it) on all 31 attempts over 62 minutes (10:23-11:25 UTC).
+  - US: 29 rounds over 60 minutes (12:09-13:09 UTC), each round trying all 13 AZs that offer it in us-east-1 (6), us-east-2 (3) and us-west-2 (4). CloudTrail shows that every RunInstances call failed with `Server.InsufficientInstanceCapacity`, so no instance was created.
+  - #0057 notes the MIG behavior as unverified.
+- Not attempted: `[Not Supported]` values, which do not occur with the Tier 1 fields on a T4.
+
+Review: no code changed, so no evaluator was run. The checksums of the bundle on the instance and of the local copy were compared and matched (sha256 prefix 02e9fc5dde975b3a).
+

@@ -137,12 +137,20 @@ func ReadCpuStat(record *StatRecord) error {
 		record.Proc.Clear()
 	}
 
-	scan := bufio.NewScanner(f)
+	return parseCpuStat(record, f)
+}
+
+// parseCpuStat parses /proc/stat content into record.Cpu and record.Proc,
+// which must already be initialised. Per-core lines whose CPU number does not
+// fit in record.Cpu.CoreStats are skipped so that the recorded core count
+// stays constant.
+func parseCpuStat(record *StatRecord, r io.Reader) error {
+	scan := bufio.NewScanner(r)
 	for scan.Scan() {
 		var err error
 		var cpu string
 		line := scan.Text()
-		if line[0:4] == "cpu " {
+		if strings.HasPrefix(line, "cpu ") {
 			// Linux 2.6.33 or later
 			_, err = fmt.Sscanf(line,
 				"%s %d %d %d %d %d %d %d %d %d %d",
@@ -174,15 +182,20 @@ func ReadCpuStat(record *StatRecord) error {
 				record.Cpu.All.GuestNice = 0
 			}
 			if err != nil {
-				panic(err)
+				return err
 			}
-		} else if line[0:3] == "cpu" {
+		} else if strings.HasPrefix(line, "cpu") {
 			var n_core int
 			var core_stat *CpuCoreStat
-			// assume n_core < 10000
-			_, err = fmt.Sscanf(line[3:7], "%d", &n_core)
+			var cpu_name string
+			fields := strings.Fields(line)
+			cpu_name = fields[0]
+			n_core, err = strconv.Atoi(cpu_name[3:])
 			if err != nil {
-				panic(err)
+				return err
+			}
+			if n_core < 0 || n_core >= len(record.Cpu.CoreStats) {
+				continue
 			}
 
 			core_stat = &record.Cpu.CoreStats[n_core]
@@ -216,17 +229,17 @@ func ReadCpuStat(record *StatRecord) error {
 					&core_stat.Guest)
 			}
 			if err != nil {
-				panic(err)
+				return err
 			}
-		} else if line[0:5] == "ctxt " {
+		} else if strings.HasPrefix(line, "ctxt ") {
 			_, err = fmt.Sscanf(line[4:], "%d", &record.Proc.ContextSwitch)
 			if err != nil {
-				panic(err)
+				return err
 			}
-		} else if line[0:10] == "processes " {
+		} else if strings.HasPrefix(line, "processes ") {
 			_, err = fmt.Sscanf(line[10:], "%d", &record.Proc.Fork)
 			if err != nil {
-				panic(err)
+				return err
 			}
 		}
 	}

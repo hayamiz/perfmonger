@@ -4,7 +4,7 @@ type: feature
 priority: medium
 status: open
 created: 2026-04-20
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -196,14 +196,42 @@ in a separate ticket once the shape is agreed.
 - Complexity: medium
 - Mechanical fix: no
 - Requires user decision: yes
-- Notes: Design-phase ticket: decide storage shape (extend headers vs new optional record) and content tiers (which metadata is valuable and cheap enough to collect) before coding.
+- Affected files: ~8-10 (new core/internal/perfmonger/sysinfo_linux.go + test; perfmonger.go; recorder/recorder.go; cmd/perfmonger/record.go; player/player.go; summarizer/summarizer.go; tests/test_sysinfo.py; README)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: still a design ticket; the branch changes (#0033 fingerprint readFile, #0016/#0028 record.go/recorder.go) do not affect the plan because it does not reuse fingerprint collectors (the existing plan uses new file-read helpers in core/internal/perfmonger). Only line references moved (header setup now recorder.go:628, Encode calls at 764/769). Storage shape, opt-out, display and Tier 2 scope still need the user.
 
 ## Implementation Notes
 
-Storage (Axis A): Option A.1 (recommended) — extend CommonHeader/LinuxHeader and add CommonHeader.SchemaVersion (0=old) to gate new fields; gob handles schema evolution. Option A.2 — a separate optional SystemMetadata record (cleaner separation, needs frame parsing); defer to v2.
+**Status update (2026-12-11).** Decisions already recorded stay in force: Tier 1 is always embedded (kernel version, os-release ID/VERSION_ID/PRETTY_NAME, CPU model, logical/physical core counts, MemTotal, GOARCH, perfmonger version, clocksource, btime, hostname, timezone); Tier 2 only when /sys/block is already walked; Tier 3 opt-in or deferred; Tier 4 out of scope. Collection uses file reads only, with a budget under 5 ms. Every read is non-fatal and returns "" on error. A.1 (extend the headers) remains the recommendation; A.2 (separate record) is deferred to v2.
 
-Content (Axis B): Tier 1 always (kernel version, os-release ID/VERSION_ID/PRETTY_NAME, CPU model, logical/physical core counts, MemTotal, GOARCH, perfmonger version, clocksource, btime, hostname, timezone — all file reads, <5ms). Tier 2 if already walking /sys/block (per-device vendor/model/size/rotational/scheduler; per-NIC driver/vendor). Tier 3 opt-in/deferred (lscpu/dmidecode, full cpuinfo, container/virt detection, NUMA). Tier 4 out of scope (raw /proc/interrupts, mdstat, mounts — keep in fingerprint).
+**What #0064 (9548f8c) changed**
+- `CommonHeader.Meta map[string]string` was added as a plain gob field with no version bump. `play` prints `# meta:` lines to stderr; `summary` prints a `Metadata:` block or a `meta` JSON object. Two-way gob compatibility with a pre-change binary was verified.
+- So additive gob fields are empirically safe, and the proposed SchemaVersion is no longer required for compatibility. It would only distinguish "recorded without sysinfo" from "recorded by an old binary".
+- `Meta` is a user-supplied namespace. Do not mix auto-collected data into it, or a user `--meta kernel=...` would collide.
+- Hostname is already recorded in CommonHeader. Nothing else from Tier 1 or Tier 2 exists. #0067 (cpufreq) reads sysfs but embeds no identification metadata. The perfmonger version (#0059) is not in the header.
 
-Implementation: new sysinfo.go with CollectSystemInfo() (each read non-fatal, returns "" on ENOENT); call it from NewPlatformHeader and set SchemaVersion=1 in the recorder. Add a SystemInfo struct (and BlockDeviceInfo/NICInfo). play emits a system_info JSON block; summary prints a header line; optional --show-metadata. Backward-compat via gob zero-values both directions.
+**Plan**
+1. Add `SystemInfo` (Tier 1) plus `BlockDeviceInfo` and `NICInfo` (Tier 2) in core/internal/perfmonger/. Put the collector in `sysinfo_linux.go` (following `perfmonger_linux.go` / `cpufreq_linux.go`) and pure parsers such as `parseCPUInfo(io.Reader)` in a build-tag-free file for unit tests.
+2. Attach it with a new optional field `CommonHeader.SysInfo *SystemInfo`, and `LinuxHeader.DeviceInfo map[string]BlockDeviceInfo` for Tier 2, following the additive-gob pattern of #0064.
+3. In recorder.go, call `CollectSystemInfo()` before `enc.Encode(cheader)`, next to the Meta setup, unless `--no-sysinfo` is set. Pass the flag through `RecorderOption` and the `--background` re-exec, as #0064 did for `--meta`.
+4. `play` prints `# sysinfo: key = value` lines to stderr so stdout JSON stays clean. `summary` adds a `system` object (JSON) and a `System:` block (text), omitted when nil.
+5. Tests: Go parser tables, a gob round-trip and nil compatibility; pytest `tests/test_sysinfo.py` (record briefly, then check that kernel, CPU model and hostname are non-empty and that `--no-sysinfo` omits the block, tolerant of host-specific values); a Go benchmark of collection time. Defer or make a field opt-in if the total exceeds 5 ms.
 
-Questions for the user: A.1 vs A.2; add --no-sysinfo opt-out; always-show vs opt-in display; all devices vs only -d-selected; measure startup cost and defer if >5ms.
+**Remaining decision points**
+1. Storage shape: (a) a typed `SysInfo *SystemInfo` field on CommonHeader; (b) auto keys in `Meta` under a reserved prefix such as `sys.`; (c) a separate record (A.2). Recommended: (a), typed and collision-free.
+2. SchemaVersion: add `CommonHeader.SchemaVersion int` now, or rely on `SysInfo == nil`. Recommended: skip it until a non-additive change is needed.
+3. Opt-out: collect by default with `--no-sysinfo`, or opt in with `--sysinfo`. Recommended: collect by default, with `--no-sysinfo` and a privacy note in the README (hostname is already recorded).
+4. Display: always in summary, only behind a flag (`play --show-metadata`, `summary --system`), or a compact one-liner by default. Recommended: always in summary (text and JSON) and in the play stderr header, like `# meta:`.
+5. Tier 2 scope: all devices, or only the `-d`-selected devices and recorded NICs. Recommended: selected devices only, model/vendor/size/rotational/scheduler, no serials; NICs in a follow-up unless cheap.
+6. Tier 1 trimming: keep timezone, clocksource and btime, or drop them. Recommended: keep them; drop any field that pushes the total over 5 ms.
+7. Version string: record the build-time perfmonger version (#0059), or skip it. Recommended: record it.
+
+Once decisions 1-5 are settled, the implementation is mechanical and can go into one follow-up implementation ticket.
+
+**Branch refresh (2026-12-11, fix/low-mechanical-tickets).** The plan above is still valid. Checked against HEAD:
+- #0033 changed `readFile` in core/cmd/perfmonger/fingerprint.go (no longer records ErrNotExist/ErrPermission). The plan does not reuse the fingerprint collectors, and they live in package main of cmd/perfmonger, so the new sysinfo collector in core/internal/perfmonger stays independent. Keep the plan's own policy: every read non-fatal, return "" on error. If someone later wants to share code with fingerprint, note that fingerprint now treats a missing file as not-an-error.
+- #0016/#0028 touched record.go and recorder.go only in session-file cleanup and comments; no effect on header construction.
+- Corrected line references: `cheader := &ss.CommonHeader{...Meta: meta}` is at recorder.go:628 (meta parsed at :622); `enc.Encode(cheader)` / `enc.Encode(platform_header)` at recorder.go:764 and :769; `MetaArgs` option at recorder.go:58 and its passthrough in record.go:423 and flag at record.go:516 (model for a `--no-sysinfo` flag). CommonHeader is at core/internal/perfmonger/perfmonger.go:38.
+- Detail for decision 7 (version string): `VERSION` is a `var` in package main (core/cmd/perfmonger/main.go), set by -ldflags, so the recorder package cannot import it. It must be passed through a new `RecorderOption` field (like MetaArgs) and through the `--background` re-exec.
+
+Decisions 1-7 are unchanged and still need the user; recommendations stay as listed.

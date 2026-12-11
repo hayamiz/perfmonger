@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"regexp"
 
 	"github.com/spf13/cobra"
 	"github.com/hayamiz/perfmonger/core/cmd/perfmonger-core/player"
@@ -41,6 +42,18 @@ func (cmd *playCommand) validateAndSetLogfile(args []string) error {
 	return nil
 }
 
+// validateOptions checks flag values so that a bad value is reported by cobra
+// together with the usage text. The player compiles the regex again for API
+// callers.
+func (cmd *playCommand) validateOptions() error {
+	if cmd.PlayerOpt.DiskOnly != "" {
+		if _, err := regexp.Compile(cmd.PlayerOpt.DiskOnly); err != nil {
+			return fmt.Errorf("invalid --disk-only regex: %v", err)
+		}
+	}
+	return nil
+}
+
 // run executes the play command with direct API calls
 func (cmd *playCommand) run() error {
 	if os.Getenv("PERFMONGER_DEBUG") != "" {
@@ -48,8 +61,7 @@ func (cmd *playCommand) run() error {
 	}
 	
 	// Direct API call - no conversion needed
-	player.RunDirect(cmd.PlayerOpt)
-	return nil
+	return player.RunDirect(cmd.PlayerOpt)
 }
 
 
@@ -63,9 +75,16 @@ func newPlayCommand() *cobra.Command {
 		Long:  `Play a perfmonger log file in JSON`,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			// Validation moved to PreRunE for cobra integration
-			return playCmd.validateAndSetLogfile(args)
+			if err := playCmd.validateAndSetLogfile(args); err != nil {
+				return err
+			}
+			return playCmd.validateOptions()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Flag and argument errors were already reported (with usage)
+			// by cobra. Failures from here on are runtime errors, so do
+			// not print usage for them.
+			cmd.SilenceUsage = true
 			// Direct execution - no additional validation needed
 			return playCmd.run()
 		},

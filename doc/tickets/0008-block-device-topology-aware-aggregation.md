@@ -4,7 +4,7 @@ type: feature
 priority: medium
 status: open
 created: 2026-04-20
-updated: 2026-06-27
+updated: 2026-12-11
 ---
 
 ## Description
@@ -311,16 +311,44 @@ must reuse the same policy code. A follow-up ticket should track this.
 - Complexity: high
 - Mechanical fix: no
 - Requires user decision: yes
-- Notes: Requires designing topology-aware device detection across sysfs (MD RAID, device-mapper, partitions) and refactoring GetDiskUsage1 to use a pluggable aggregation policy. The ticket provides an extensive design that needs validation (CanonicalLeaves algorithm, partition edge cases) and integration testing.
+- Affected files: ~9 (core/internal/perfmonger/{perfmonger.go,perfmonger_linux.go,usage.go} + tests; core/cmd/perfmonger-core/summarizer/summarizer.go; summary CLI flag; tests/test_summary.py; spec/data golden .pgr; README.md)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: the branch fixes (#0038 parseCpuStat etc.) do not touch the header structs, NewPlatformHeader, GetDiskUsage1 or the summarizer total row, so the plan and decisions stand. Only line references shifted (LinuxDevice/LinuxHeader now perfmonger.go:68-76, GetDiskUsage1 usage.go:372, total sum :440-453 and assignment :465, summarizer total rows :304-310). The change alters the meaning of the summary total row and adds a CLI policy, so product decisions remain.
 
 ## Implementation Notes
 
-The ticket already contains a comprehensive design; the work is to validate/refine it.
+**Re-verified 2026-12-11 against HEAD (about 65 commits since the 2026-06-27 triage).**
 
-- Data model (perfmonger.go): extend LinuxDevice with Kind/Parent/Slaves/Holders/MDLevel/DMName/SizeSect; add TopologyVer to LinuxHeader for forward-compat (gob tolerates additive fields). Decision: promote partitions into the Devices map or keep separate.
-- Topology discovery (perfmonger_linux.go): new buildTopology() detecting device kind via sysfs (md/level → MD RAID, dm/uuid → DM, loop/backing_file or loopN → loop, bcache/ → bcache, device/ → physical), reading slaves/; inject a configurable sysfs root for testability; handle missing files gracefully.
-- Aggregation (usage.go): add CanonicalLeaves(header) computing a non-overlapping device set (leaves with no slaves, excluding partitions whose parent is a leaf); returns nil when TopologyVer==0. Add GetDiskUsage1WithPolicy(totalSet) to filter which devices feed `total`; keep GetDiskUsage1 unchanged for per-entry output.
-- Summarizer: add --aggregate flag (leaves default for TopologyVer>=1, plus physical/top/all/selected); when TopologyVer==0 force `all` and warn on stderr that total may double-count.
-- Backward-compat: old .pgr decodes TopologyVer=0 (force all + warn); new .pgr → old binary ignores unknown fields.
-- Testing: unit tests for buildTopology over a synthetic /sys/block tree (MD/LVM/partitions/bcache), CanonicalLeaves over synthetic headers, GetDiskUsage1WithPolicy; pytest integration with a golden .pgr in spec/data/.
-- Open questions for the user: document partition exclusion from total; measure sysfs-read cost on large systems; treat multipath as generic DM or add a dedicated kind (design says defer).
+Status of the design against current code:
+- Not implemented. `LinuxDevice` and `LinuxHeader` (core/internal/perfmonger/perfmonger.go:56-64) are unchanged. `NewPlatformHeader` and `getDevsParts` (perfmonger_linux.go:19-55) still read only /proc/diskstats and /sys/block/<n>/<part>.
+- No collision with #0064. `CommonHeader.Meta map[string]string` was added as an additive gob field without a format-version bump. The topology fields go on `LinuxHeader` and `LinuxDevice`, which are separate gob types. Keep `TopologyVer` as a topology-specific int (0 = absent) and do not introduce a global schema version.
+- Pitfall: `getDevsParts` builds `LinuxDevice{name, getPartitions(name)}` positionally (perfmonger_linux.go:~46). Adding fields breaks this literal, so switch to keyed fields.
+- Testability precedent: `getPartitionsFromDir(blockDir, name)` already takes an injectable sysfs root; `buildTopology(sysRoot)` can follow it.
+- The summarizer builds the `total` row at summarizer.go:~303-309. `GetDiskUsage1` sums unconditionally at usage.go:440-453 and assigns `usage["total"]` at :465. Line numbers in the design text above have shifted, but the structure is the same.
+- `.pgr` fixtures for new tests must be generated with the current header (Meta present but optional).
+
+Plan (unchanged from the design, with current line references):
+1. perfmonger.go: add `DeviceKind` and the new `LinuxDevice` fields (Kind, Parent, Slaves, Holders, MDLevel, DMName, SizeSect). Add `LinuxHeader.TopologyVer`, set to 1 by the new recorder.
+2. perfmonger_linux.go: add `buildTopology(sysRoot)` using the detection table in the design. Tolerate missing files. Wire it into `NewPlatformHeader`. Use keyed struct literals.
+3. usage.go: add `(*LinuxHeader).CanonicalLeaves()` and `GetDiskUsage1WithPolicy(..., totalSet)`. Keep `GetDiskUsage1` as the sum-everything wrapper so per-entry output and other callers (player, live) do not change.
+4. summarizer + CLI: add `--aggregate`. When TopologyVer==0, force `all` and print a stderr warning.
+5. Tests: unit tests for `buildTopology` on a fake sysfs, `CanonicalLeaves` on synthetic headers (md on nvme, lvm on md, plain disk with partitions, TopologyVer 0), and `GetDiskUsage1WithPolicy`. pytest in tests/test_summary.py with a golden .pgr in spec/data/. Update README.
+
+Decisions already recorded (keep): per-entry recording is preserved and only the `total` row changes; `--aggregate` is not persisted into the .pgr; partitions are excluded from `leaves` (documented); multipath is generic `KindDM` in v1; mid-recording topology changes are out of scope; player/live/plot get no total row in the first cut; Linux-only.
+
+Remaining decision points:
+1. Policy set and default. (a) leaves, physical, top, all, selected as designed; (b) only leaves and all at first. Recommended: (a) with default `leaves`; ship leaves and all first if scope must be trimmed.
+2. Partitions in the `Devices` map. (a) promote them, keyed by name with `Parent` set; (b) keep them only in `Parts`. Recommended: (a), keeping `Parts` populated for compatibility.
+3. Meaning of the existing `total` row. (a) redefine it under the default policy, which changes existing output numbers; (b) keep the old total and add a row such as `total(leaves)`. Recommended: (a) for new recordings, but confirm, since it changes existing summary numbers and tests.
+4. Old recordings (TopologyVer==0). (a) force `all` and warn on stderr; (b) force `all` silently; (c) infer partitions from `Parts`. Recommended: (a); (c) is a cheap later improvement.
+5. Output format. Recommended: the warning goes to stderr only; the stdout format (text and `--json`) is unchanged.
+6. `selected` when `-d` is absent. Recommended: fall back to `leaves`, as in the design.
+7. Sysfs read cost on large systems. Recommended: a single pass without retries; measuring it is a non-blocking follow-up.
+
+**Branch re-check (fix/low-mechanical-tickets, 2026-12-11):** nothing on the branch affects this plan. Refreshed line references against HEAD:
+- `LinuxDevice` / `LinuxHeader`: core/internal/perfmonger/perfmonger.go:68-76 (earlier notes said :56-64).
+- `NewPlatformHeader` perfmonger_linux.go:19; `getDevsParts` :28 with the positional `LinuxDevice{...}` literal at :49 (switch to keyed fields); `getPartitionsFromDir(blockDir, name)` :73 is the injectable-root precedent.
+- `GetDiskUsage1`: usage.go:372; sums into `total` at :440-453; `(*usage)["total"]` set at :465. The device list is built with `total` appended at usage.go:337-351.
+- Summarizer excludes/appends `total` at summarizer.go:304-310.
+
+The 7 remaining decision points above are unchanged and their recommendations still hold.

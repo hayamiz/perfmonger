@@ -4,9 +4,8 @@ type: feature
 priority: medium
 status: open
 created: 2026-06-27
-updated: 2026-08-05
+updated: 2026-12-11
 ---
-
 
 ## Description
 
@@ -147,8 +146,10 @@ separate ticket once the shape is agreed.
 
 - Complexity: high
 - Mechanical fix: no
-- Requires user decision: yes
-- Notes: Design-phase ticket: choose integration mechanism (streaming child vs NVML cgo vs per-sample fork), the metric set, decoupling from the main loop, and .pgr format/back-compat before implementing.
+- Requires user decision: no
+- Affected files: ~14-18 (new core/cmd/perfmonger-core/recorder/gpu.go; recorder.go; core/internal/perfmonger/{stat.go,perfmonger.go}; core/cmd/perfmonger/record.go; core/cmd/perfmonger-core/player/player.go; plotformatter; viewer; tests/stubs/nvidia-smi; tests/test_gpu.py; tests/conftest.py; Go unit tests; tools/gpu-smoke.sh; README)
+- Fix strategy: worktree
+- Notes: Re-triaged 2026-12-11 on branch fix/low-mechanical-tickets: still valid and unimplemented; the branch changes do not invalidate the design but refine the plan. Startup failures must use the new *SetupError (#0028) before the output file is created, and the player hook is now an error-returning showStat with a per-call baseline (#0020/#0043), where a gauge-style showGpuStat fits like showMemStat. New finding: the recorder's interval backoff makes a fixed nvidia-smi -l cadence drift, so staleness must use the live interval. Design decisions remain settled with documented defaults, so no user decision is needed; #0066 still does not block.
 
 ## Implementation Notes
 
@@ -227,6 +228,45 @@ nvidia-smi's minimum `-l` interval value (feeds the #1 alignment check —
 investigate on real HW via [#0066](0066-nvidia-smi-stub-data-capture.md));
 behavior if the nvidia-smi child dies mid-run (readings go stale via #5 — decide
 whether that suffices or record should also abort).
+
+**Triage 2026-12-11:**
+- Scope: the 2026-08-05 final decisions make this the implementation ticket; the "design only / follow-up ticket" wording in the Description is superseded.
+- #0066 does not block implementation. Start with a hand-authored stub at tests/stubs/nvidia-smi that honors `-l`/`-lms` and emits canned CSV in the `index,name,uuid,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,power.limit,temperature.gpu` order, including `[N/A]` rows. Swap in the real fixtures from spec/data/gpu/ once #0066 lands. The real-hardware smoke test (tools/gpu-smoke.sh) is a pre-merge manual step, not a start blocker.
+- Defaults the implementer may settle and record in the Resolution:
+  1. Flag name `--nvidia-gpu` (already fixed by decision #4), added to cobra in core/cmd/perfmonger/record.go and passed through to the recorder.
+  2. nvidia-smi minimum interval: a provisional named constant (1 s via `-l`, or 100 ms via `-lms` if honored), with the startup check "interval finer than the floor => error exit". Replace it with #0066's measured value when available.
+  3. Child dies mid-run: keep recording, let readings go stale per decision #5, and print one stderr warning; do not abort.
+  4. Test-only tool path: PATH ordering, with an env parameter added to `run_perfmonger` in tests/conftest.py.
+  5. Back-compat: an additive `Gpu` field on StatRecord (zero value when absent) and an optional header flag, following #0067's pattern.
+- Verification: the commands in doc/tickets/CLAUDE.md. Required pytest cases: (a) no flag => no gpu key, exit 0; (b) `--nvidia-gpu` with the stub on PATH => populated gpu array; (c) `--nvidia-gpu` without nvidia-smi => non-zero exit. Add stale-flag and child-exit cases.
+
+**Branch re-check 2026-12-11 (fix/low-mechanical-tickets).** The Final Decisions and the 2026-12-11 defaults above remain valid. Nothing GPU-related exists yet (no tests/stubs/, no spec/data/gpu/; only tools/capture-nvidia-smi-fixtures.sh). Refreshed hook points and conventions against HEAD:
+
+- **Corrected: #0067 pattern.** #0067 (per-core CPU frequency) is resolved (doc/tickets/resolved/0067-record-per-core-cpu-frequency.md). Follow it directly: `StatRecord.CpuFreq` (core/internal/perfmonger/stat.go:159) is an optional gob pointer field, with a comment saying no format version bump is needed. Add `Gpu` the same way, next to it. `NewStatRecord()` is stat.go:306.
+- **Recorder error convention (#0028).** recorder.go now has `*SetupError` (line ~285, pre-sample failures, exit 1 via record.go:345-350 "failed to start recording") and `*CollectionError` (exit 2). The decision-#3 failure ("`--nvidia-gpu` set but nvidia-smi missing/not launchable, or interval below the floor") must be returned as `&SetupError{Err: ...}`, and it must happen **before** `os.Create(option.Output)` (recorder.go ~727) so a failed start leaves no output file. Best place: right after the `--meta` parse / `--ready-fd` validation (~lines 624-670), before player spawn (~690). Start the child there, but `defer collector.Stop()` immediately so every later early return reaps it.
+- **Where the sampler hooks in.** Next to `setupCpuFreqReader` (recorder.go:777-778, which already uses `defer ...Close()` and a nil-safe reader): add the GPU collector construction/start there or just before the output file is created. In the sampling loop (recorder.go:811-831) add `if gpuCollector != nil { record.Gpu = gpuCollector.Snapshot(record.Time) }` after the `cpuFreqReader.Read(record)` call. Note the single `record` object is reused across iterations, so the field must be assigned (or reset to nil) every iteration; a stale slice from the previous loop must not be re-encoded as fresh.
+- **Interval backoff conflict (new, was not in the notes).** Unless `--no-interval-backoff` is given, the loop multiplies `option.Interval` by BACKOFF_RATIO periodically (recorder.go:856-866, up to 1 h). A fixed `nvidia-smi -l N` therefore drifts away from the sample cadence, and the 2x-interval stale threshold must be computed from the **current** `option.Interval` at each snapshot, not the start value. Defaults to take: the child cadence stays at the initial interval, staleness uses the live interval, and the interval-floor startup check uses the initial interval only. Record this in the Resolution.
+- **Shutdown.** The loop exits via `signalNotify(SIGINT, SIGTERM)` (recorder.go:806), timeout, or StopCh; all paths return through the single function end, so `defer collector.Stop()` (kill child, close pipe, Wait, join reader goroutine) covers them. Since the child shares the process group, a Ctrl-C also reaches nvidia-smi directly; the reader must treat EOF/exit during shutdown as normal and not print the "child died" warning (use a stopping flag). Set `SysProcAttr{Pdeathsig: SIGKILL}` or `Setpgid` as a defensive choice for SIGKILL of perfmonger.
+- **CLI plumbing.** Add `NvidiaGpu bool` to `RecorderOption` (recorder.go:33-63), the cobra flag in core/cmd/perfmonger/record.go next to the other `cmd.Flags()` (lines ~494-516), and the legacy `parseArgs` flag set in recorder.go:84. The background re-exec (`launchDaemonChild`, record.go:388) must forward `--nvidia-gpu`; check that it builds the child args from options so the flag is not lost (add a regression test). Also `--background` + a missing nvidia-smi should fail in the parent, ideally, rather than only in the detached child.
+- **Header flag.** Add `HasGpu bool` (and the static per-GPU index/name/uuid list) to `CommonHeader` (perfmonger.go:38-48) following the `Meta` field comment style. The static list needs the first reading, so run one synchronous `nvidia-smi --query-gpu=index,name,uuid --format=csv,noheader` at setup (also serves as the launch check), before encoding the header at recorder.go:764.
+- **Player (#0020, #0043).** player.go now returns errors (`fmt.Errorf("decode record: %w", ...)`, no panics) and keeps the double-buffer baseline per call in `runDirect` (player.go:242-335, `records[curr]`/`prev_rec`). Add `showGpuStat(printer, cur_rec)` (gpu is an instantaneous gauge, so no prev_rec needed, like `showMemStat`/`showCpuFreqStat`) and a `if cur_rec.Gpu != nil` branch in `showStat` (player.go:106-160) after the Mem block. Return an error from it only for real failures; `runDirect` currently turns a showStat error into "skip by err" and continues. Because the per-call baseline fix removed package-level state, no new global should be introduced for GPU either.
+- **Plot/live (decision #6).** plotformatter/plotformatter.go and viewer/viewer.go have no GPU handling and no CpuFreq pattern to copy, so the GPU chart is new work in both (largest uncertainty in the estimate). Recent fixes #0050/#0053 (temp-file cleanup, nil-Cpu guards) mean new plot code must nil-guard `Gpu` and follow the temp-file cleanup helper rather than adding new raw temp files; #0054 fixed the viewer ticker goroutine leak, so a GPU panel must reuse that lifecycle.
+- **Test conventions.** Add `run_perfmonger(..., env=None)` in tests/conftest.py:39 (currently no env parameter) and put tests/stubs/nvidia-smi first on PATH. The stub must handle `-l`, `-lms`, `--query-gpu`, `--format`, and also the `--query-gpu=index,name,uuid` one-shot call. Go unit tests: CSV parser (with `[N/A]`, `[Not Supported]`), staleness, collector Stop idempotence, SetupError returned for a missing tool (recorder_test.go already has patterns for SetupError). tests/test_play.py gained cases on this branch; mirror them for the gpu key.
+- **Other open tickets that interact.** #0071 (recorder ignores ReadStat errors) touches the same loop lines; coordinate or land after it. #0066 still needs a real GPU and gives the nvidia-smi minimum `-l` value; the provisional constant stays until then.
+- **Still no user decision.** All design points have documented defaults; the remaining risk is size (14-18 files, new subsystem), so the work should be split into at least two worktree passes: (1) collector + record + play + stub tests, (2) plotformatter/viewer + README + tools/gpu-smoke.sh.
+
+**Real-hardware results from #0066 (2026-12-11, g4dn.xlarge / Tesla T4, driver 595.112.13).** Fixtures and a README are in `spec/data/gpu/`.
+- Interval floor: `-lms` is honored down to at least 10 ms (measured 11 ms). So the provisional floor can be replaced by a 10 ms constant when the child uses `-lms <interval in ms>`. Every perfmonger interval of 10 ms or more is then accepted, and only `-i` below 0.01 s needs the startup error. Use `-lms` rather than `-l` (whole seconds only).
+- Each nvidia-smi interval comes out about 1 ms longer than requested (51 ms for 50, 1002 ms for 1 s). The stream drifts slowly against the recorder's clock, which the latest-value design already tolerates. Staleness checks should allow for it.
+- `fan.speed` reads `[N/A]` on a T4 (`*_na-sample.csv`, 11 columns). No `[Not Supported]` value was observed, so unit tests for it stay synthetic.
+- `power.draw` can exceed `power.limit` (93.32 W against 70 W in `*_ramp-stream.csv`). Do not validate or clamp it.
+- An unknown query field prints `Field "<name>" is not a valid field to query.` and exits 2. The stub can mimic this for the failure-path tests.
+- Use `*_ramp-stream.csv` (0 -> 100 -> 74 -> 0 % utilization) as the primary replay fixture. `*_load-stream.csv` stays at 100 % utilization.
+- Second driver and multi-GPU (g4dn.12xlarge / 4x Tesla T4, driver 570.133.20, `nvidia-smi_570.133.20_*`):
+  - The header row, the 10 columns and the number formats match driver 595, so one parser covers both.
+  - The interval floor is the same (10 ms requested -> 12 ms measured).
+  - Each tick prints one row per GPU in index order. The parser must group rows by `index` and must not treat each row as a new sample. `*_4gpu-load-stream.csv` has GPU 0 under load and GPUs 1-3 idle.
+- MIG was not captured: no `p5.4xlarge` (H100) capacity was available, neither in ap-northeast-1c for 62 minutes nor in any of the 13 AZs of us-east-1, us-east-2 and us-west-2 for the following 60 minutes (2026-12-11). How `--query-gpu` reports a MIG-enabled GPU (for example `[N/A]` utilization) is still unverified, and so is the per-MIG-device output.
 
 ## Environment for Implementation & Verification
 

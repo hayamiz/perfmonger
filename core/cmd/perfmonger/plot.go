@@ -151,6 +151,10 @@ func newPlotCommand() *cobra.Command {
 			return plotCmd.validateOptions()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Flag and argument errors were already reported (with usage)
+			// by cobra. Failures from here on are runtime errors, so do
+			// not print usage for them.
+			cmd.SilenceUsage = true
 			// Direct execution - no additional validation needed
 			return plotCmd.run()
 		},

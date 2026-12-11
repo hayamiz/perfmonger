@@ -3,6 +3,7 @@ package plotformatter
 import (
 	"bufio"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,5 +144,335 @@ func TestRunPlotFormatPropagatesFlushError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), wantErr.Error()) {
 		t.Errorf("error %q does not wrap the underlying flush error %q", err, wantErr)
+	}
+}
+
+// listPerfmongerTmpFiles returns the perfmonger-* temp files left in dir.
+func listPerfmongerTmpFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, "perfmonger-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
+}
+
+// TestRunPlotFormatRemovesTmpFilesOnFlushError verifies that the temp files
+// created while formatting are removed when runPlotFormat returns early
+// through an injected flush failure.
+func TestRunPlotFormatRemovesTmpFilesOnFlushError(t *testing.T) {
+	root := findRepoRoot(t)
+	pgr := filepath.Join(root, "spec", "data", "busy100.pgr")
+
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	orig := flushWriter
+	flushWriter = func(w *bufio.Writer) error {
+		return fmt.Errorf("injected flush failure")
+	}
+	defer func() { flushWriter = orig }()
+
+	outDir := t.TempDir()
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: pgr,
+	}
+	if _, err := runPlotFormat(opt); err == nil {
+		t.Fatal("expected an error from the injected flush failure")
+	}
+	if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+		t.Errorf("temp files leaked after a flush error: %v", left)
+	}
+}
+
+// TestRunPlotFormatRemovesTmpFilesOnDecodeError verifies that a log cut off in
+// the middle of a record makes runPlotFormat return an error (not panic) and
+// that the temp files created before the failure are removed.
+func TestRunPlotFormatRemovesTmpFilesOnDecodeError(t *testing.T) {
+	root := findRepoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, "spec", "data", "busy100.pgr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	logPath := filepath.Join(outDir, "truncated.pgr")
+	if err := os.WriteFile(logPath, data[:len(data)-20], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: logPath,
+	}
+
+	var runErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("runPlotFormat panicked on a truncated log: %v", r)
+			}
+		}()
+		_, runErr = runPlotFormat(opt)
+	}()
+	if runErr == nil {
+		t.Fatal("expected an error for the truncated log, got nil")
+	}
+	if !strings.Contains(runErr.Error(), "decode record") {
+		t.Errorf("expected a decode error, got: %v", runErr)
+	}
+
+	if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+		t.Errorf("temp files leaked after a decode error: %v", left)
+	}
+}
+
+// TestRunPlotFormatUncreatableOutputReturnsError verifies that an output file
+// that cannot be created yields an error instead of a panic, for each of the
+// three data files.
+func TestRunPlotFormatUncreatableOutputReturnsError(t *testing.T) {
+	root := findRepoRoot(t)
+	logPath := filepath.Join(root, "spec", "data", "busy100.pgr")
+
+	for _, which := range []string{"cpu", "mem", "disk"} {
+		t.Run(which, func(t *testing.T) {
+			outDir := t.TempDir()
+			tmpDir := t.TempDir()
+			t.Setenv("TMPDIR", tmpDir)
+
+			opt := &CmdOption{
+				DiskFile:       filepath.Join(outDir, "disk.dat"),
+				CpuFile:        filepath.Join(outDir, "cpu.dat"),
+				MemFile:        filepath.Join(outDir, "mem.dat"),
+				PerfmongerFile: logPath,
+			}
+			bad := filepath.Join(outDir, "no-such-dir", "x.dat")
+			switch which {
+			case "cpu":
+				opt.CpuFile = bad
+			case "mem":
+				opt.MemFile = bad
+			case "disk":
+				opt.DiskFile = bad
+			}
+
+			var runErr error
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("runPlotFormat panicked: %v", r)
+					}
+				}()
+				_, runErr = runPlotFormat(opt)
+			}()
+			if runErr == nil {
+				t.Fatal("expected an error for an uncreatable output file, got nil")
+			}
+			if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+				t.Errorf("temp files leaked: %v", left)
+			}
+		})
+	}
+}
+
+// TestRunPlotFormatTmpFileCreateFailureReturnsError verifies that a failure to
+// create a per-device temp file is returned as an error.
+func TestRunPlotFormatTmpFileCreateFailureReturnsError(t *testing.T) {
+	root := findRepoRoot(t)
+	outDir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(outDir, "no-such-tmpdir"))
+
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: filepath.Join(root, "spec", "data", "busy100.pgr"),
+	}
+	var runErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("runPlotFormat panicked: %v", r)
+			}
+		}()
+		_, runErr = runPlotFormat(opt)
+	}()
+	if runErr == nil || !strings.Contains(runErr.Error(), "create temp file") {
+		t.Fatalf("expected a temp file creation error, got: %v", runErr)
+	}
+}
+
+// writeCraftedLog writes a gob log made of the two headers and the given
+// records, and returns a CmdOption that formats it into a fresh directory.
+func writeCraftedLog(t *testing.T, recs ...*ss.StatRecord) *CmdOption {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "crafted.pgr")
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := gob.NewEncoder(f)
+	if err := enc.Encode(&ss.CommonHeader{StartTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(&ss.PlatformHeader{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if err := enc.Encode(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &CmdOption{
+		DiskFile:       filepath.Join(dir, "disk.dat"),
+		CpuFile:        filepath.Join(dir, "cpu.dat"),
+		MemFile:        filepath.Join(dir, "mem.dat"),
+		PerfmongerFile: logPath,
+	}
+}
+
+// runNoPanic runs runPlotFormat and fails the test if it panics.
+func runNoPanic(t *testing.T, opt *CmdOption) error {
+	t.Helper()
+	var runErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("runPlotFormat panicked: %v", r)
+			}
+		}()
+		_, runErr = runPlotFormat(opt)
+	}()
+	return runErr
+}
+
+// TestRunPlotFormatDiskUsageErrorReturnsError verifies that a disk usage
+// computation failure (here: records without any disk entry) is returned as an
+// error instead of a panic.
+func TestRunPlotFormatDiskUsageErrorReturnsError(t *testing.T) {
+	t0 := time.Now()
+	opt := writeCraftedLog(t,
+		&ss.StatRecord{Time: t0, Cpu: &ss.CpuStat{}, Disk: &ss.DiskStat{}},
+		&ss.StatRecord{Time: t0.Add(time.Second), Cpu: &ss.CpuStat{}, Disk: &ss.DiskStat{}},
+	)
+	err := runNoPanic(t, opt)
+	if err == nil || !strings.Contains(err.Error(), "compute disk usage") {
+		t.Fatalf("expected a disk usage error, got: %v", err)
+	}
+}
+
+// TestRunPlotFormatCpuUsageErrorReturnsError verifies that a CPU usage
+// computation failure (here: a CPU time counter that goes backwards) is
+// returned as an error instead of a panic.
+func TestRunPlotFormatCpuUsageErrorReturnsError(t *testing.T) {
+	t0 := time.Now()
+	disk := func() *ss.DiskStat {
+		return &ss.DiskStat{Entries: []*ss.DiskStatEntry{{Name: "sda"}}}
+	}
+	opt := writeCraftedLog(t,
+		&ss.StatRecord{Time: t0, Disk: disk(),
+			Cpu: &ss.CpuStat{All: ss.CpuCoreStat{User: 1000}}},
+		&ss.StatRecord{Time: t0.Add(time.Second), Disk: disk(),
+			Cpu: &ss.CpuStat{}},
+	)
+	err := runNoPanic(t, opt)
+	if err == nil || !strings.Contains(err.Error(), "compute cpu usage") {
+		t.Fatalf("expected a cpu usage error, got: %v", err)
+	}
+}
+
+// TestRunPlotFormatPerFileTmpErrorsReturnError verifies that failures to
+// create or read back the per-device and per-core temp files are returned as
+// errors, for each kind of temp file.
+func TestRunPlotFormatPerFileTmpErrorsReturnError(t *testing.T) {
+	root := findRepoRoot(t)
+	pgr := filepath.Join(root, "spec", "data", "busy100.pgr")
+	isCore := func(name string) bool {
+		return strings.HasPrefix(filepath.Base(name), "perfmonger-core")
+	}
+	isMem := func(name string) bool {
+		return strings.HasPrefix(filepath.Base(name), "perfmonger-mem")
+	}
+	injected := fmt.Errorf("injected failure")
+
+	cases := []struct {
+		name string
+		fail func(name string) bool // true: fail for this temp file
+		read bool                   // inject into the read seam
+		want string
+	}{
+		{"create cpu", isCore, false, "create temp file for cpu core"},
+		{"create disk", func(n string) bool { return !isCore(n) && !isMem(n) }, false, "create temp file for disk"},
+		{"read cpu", isCore, true, "read cpu temp file"},
+		{"read disk", func(n string) bool { return !isCore(n) && !isMem(n) }, true, "read disk temp file"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origCreate, origRead := createTmpFile, readTmpFile
+			defer func() { createTmpFile, readTmpFile = origCreate, origRead }()
+			if c.read {
+				readTmpFile = func(path string) ([]byte, error) {
+					if c.fail(path) {
+						return nil, injected
+					}
+					return origRead(path)
+				}
+			} else {
+				createTmpFile = func(dir, pattern string) (*os.File, error) {
+					if c.fail(pattern) {
+						return nil, injected
+					}
+					return origCreate(dir, pattern)
+				}
+			}
+
+			tmpDir := t.TempDir()
+			t.Setenv("TMPDIR", tmpDir)
+			outDir := t.TempDir()
+			opt := &CmdOption{
+				DiskFile:       filepath.Join(outDir, "disk.dat"),
+				CpuFile:        filepath.Join(outDir, "cpu.dat"),
+				MemFile:        filepath.Join(outDir, "mem.dat"),
+				PerfmongerFile: pgr,
+			}
+			err := runNoPanic(t, opt)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("expected an error containing %q, got: %v", c.want, err)
+			}
+			if left := listPerfmongerTmpFiles(t, tmpDir); len(left) != 0 {
+				t.Errorf("temp files leaked: %v", left)
+			}
+		})
+	}
+}
+
+// TestRunPlotFormatEmptyLogWrapsErrEmptyLog verifies that the error for a
+// 0-byte log keeps the ErrEmptyLog sentinel reachable through errors.Is.
+func TestRunPlotFormatEmptyLogWrapsErrEmptyLog(t *testing.T) {
+	outDir := t.TempDir()
+	logPath := filepath.Join(outDir, "empty.pgr")
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opt := &CmdOption{
+		DiskFile:       filepath.Join(outDir, "disk.dat"),
+		CpuFile:        filepath.Join(outDir, "cpu.dat"),
+		MemFile:        filepath.Join(outDir, "mem.dat"),
+		PerfmongerFile: logPath,
+	}
+	err := runNoPanic(t, opt)
+	if !errors.Is(err, ss.ErrEmptyLog) {
+		t.Fatalf("err = %v; want ErrEmptyLog", err)
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -149,10 +150,32 @@ func lockFilePath() string {
 	return filepath.Join(os.TempDir(), ".perfmonger.lock")
 }
 
+// signalProcess sends a signal to a process. It is a package variable so that
+// tests can verify, without signalling anything real, which PIDs are targeted.
+var signalProcess = syscall.Kill
+
+// validSessionPID reports whether pid can name a single process. kill(2)
+// addresses a process group or every process for 0 and negative values, and
+// it takes a 32-bit pid_t, so the kernel would truncate a larger value (for
+// example 4294967295 becomes -1). Such a PID must never be signalled.
+func validSessionPID(pid int) bool {
+	return pid > 0 && pid <= math.MaxInt32
+}
+
+// parseSessionPID parses the content of a session file. It returns false for
+// unparsable content and for any PID that validSessionPID rejects.
+func parseSessionPID(data []byte) (int, bool) {
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || !validSessionPID(pid) {
+		return 0, false
+	}
+	return pid, true
+}
+
 // killSession kills a running background session (Ruby-compatible)
 func (cmd *recordCommand) killSession() error {
 	pid := cmd.getRunningSessionPID()
-	if pid == 0 {
+	if !validSessionPID(pid) {
 		fmt.Fprintln(os.Stderr, "[ERROR] No perfmonger record session is running.")
 		return fmt.Errorf("no session running")
 	}
@@ -160,7 +183,7 @@ func (cmd *recordCommand) killSession() error {
 	// Send SIGINT and wait with exponential backoff (Ruby-compatible)
 	sleepTime := 50 * time.Millisecond
 	for try := 0; try < 5; try++ {
-		if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
+		if err := signalProcess(pid, syscall.SIGINT); err != nil {
 			// Process already gone — success
 			break
 		}
@@ -169,18 +192,55 @@ func (cmd *recordCommand) killSession() error {
 	}
 
 	// Final check: is the process still alive?
-	if err := syscall.Kill(pid, 0); err == nil {
+	if err := signalProcess(pid, 0); err == nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Cannot stop perfmonger record session correctly. PID=%d\n", pid)
 		return fmt.Errorf("failed to stop session PID=%d", pid)
 	}
 
-	// Clean up session file
-	sf, err := sessionFilePath()
-	if err == nil {
-		os.Remove(sf)
-	}
+	// Clean up session file (re-validated under the lock)
+	removeStaleSessionFile(pid)
 
 	return nil
+}
+
+// removeStaleSessionFile removes the session file only if, while holding the
+// same exclusive lock that recorder.WriteSessionFile takes, it still contains
+// deadPID and that process is still gone. This prevents deleting a session
+// file written by a recorder that started after deadPID was observed dead.
+// If the lock cannot be taken, nothing is removed; a later call cleans up.
+func removeStaleSessionFile(deadPID int) {
+	// An invalid PID never names a single dead process, so never act on one.
+	if !validSessionPID(deadPID) {
+		return
+	}
+
+	sf, err := sessionFilePath()
+	if err != nil {
+		return
+	}
+
+	fd, err := syscall.Open(lockFilePath(), syscall.O_RDONLY|syscall.O_CREAT, 0644)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(fd)
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+		return
+	}
+	defer syscall.Flock(fd, syscall.LOCK_UN)
+
+	data, err := os.ReadFile(sf)
+	if err != nil {
+		return
+	}
+	currentPID, ok := parseSessionPID(data)
+	if !ok || currentPID != deadPID {
+		return
+	}
+	if signalProcess(deadPID, 0) == nil {
+		return
+	}
+	os.Remove(sf)
 }
 
 // showStatus shows status of running session (Ruby-compatible)
@@ -237,22 +297,17 @@ func (cmd *recordCommand) getRunningSessionPID() int {
 		return 0
 	}
 
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
+	// An unparsable or invalid PID (see validSessionPID) makes the file
+	// invalid: it is reported as no session, never signalled and left alone.
+	pid, ok := parseSessionPID(data)
+	if !ok {
 		return 0
 	}
 
 	// Check if the process is actually alive
-	if err := syscall.Kill(pid, 0); err != nil {
+	if err := signalProcess(pid, 0); err != nil {
 		// Process is dead — clean up stale session file
-		lf := lockFilePath()
-		fd, err := syscall.Open(lf, syscall.O_RDONLY|syscall.O_CREAT, 0644)
-		if err == nil {
-			syscall.Flock(fd, syscall.LOCK_EX)
-			os.Remove(sf)
-			syscall.Flock(fd, syscall.LOCK_UN)
-			syscall.Close(fd)
-		}
+		removeStaleSessionFile(pid)
 		return 0
 	}
 

@@ -200,6 +200,18 @@ var closeTmpFile = func(f *os.File) error {
 	return f.Close()
 }
 
+// createTmpFile creates a temp file. It is a package-level seam so tests can
+// inject a creation failure for a specific kind of temp file.
+var createTmpFile = func(dir, pattern string) (*os.File, error) {
+	return ioutil.TempFile(dir, pattern)
+}
+
+// readTmpFile reads back a temp file. It is a package-level seam so tests can
+// inject read failures.
+var readTmpFile = func(path string) ([]byte, error) {
+	return ioutil.ReadFile(path)
+}
+
 // flushWriter flushes a buffered writer. It is a package-level seam so tests
 // can inject a Flush failure (e.g. a full disk / I/O error) and verify the
 // error is propagated rather than silently dropped.
@@ -207,49 +219,58 @@ var flushWriter = func(w *bufio.Writer) error {
 	return w.Flush()
 }
 
-func makeDiskDatTmpFile(dname string, idx int) *DiskDatTmpFile {
+// closeAndRemoveTmpFile closes a temp file exactly once (through the
+// closeTmpFile seam) and then removes it from disk. It is deferred at creation
+// time so every exit path, including panics, releases the handle and the file.
+// The success path may already have removed the file; that error is ignored.
+func closeAndRemoveTmpFile(f *os.File, path string) {
+	closeTmpFile(f)
+	os.Remove(path)
+}
+
+func makeDiskDatTmpFile(dname string, idx int) (*DiskDatTmpFile, error) {
 	ret := new(DiskDatTmpFile)
 	ret.Name = dname
 	ret.Idx = idx
 
-	f, err := ioutil.TempFile("", "perfmonger-"+dname)
+	f, err := createTmpFile("", "perfmonger-"+dname)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create temp file for disk %q: %w", dname, err)
 	}
 	ret.File = f
 	ret.Path = f.Name()
 	ret.Writer = bufio.NewWriter(f)
 
-	return ret
+	return ret, nil
 }
 
-func makeMemDatTmpFile() *MemDatTmpFile {
+func makeMemDatTmpFile() (*MemDatTmpFile, error) {
 	ret := new(MemDatTmpFile)
 
 	f, err := ioutil.TempFile("", "perfmonger-mem")
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create temp file for memory: %w", err)
 	}
 	ret.File = f
 	ret.Path = f.Name()
 	ret.Writer = bufio.NewWriter(f)
 
-	return ret
+	return ret, nil
 }
 
-func makeCpuDatTmpFile(coreid int) *CpuDatTmpFile {
+func makeCpuDatTmpFile(coreid int) (*CpuDatTmpFile, error) {
 	ret := new(CpuDatTmpFile)
 	ret.CoreId = coreid
 
-	f, err := ioutil.TempFile("", fmt.Sprintf("perfmonger-core%d-", coreid))
+	f, err := createTmpFile("", fmt.Sprintf("perfmonger-core%d-", coreid))
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create temp file for cpu core %d: %w", coreid, err)
 	}
 	ret.File = f
 	ret.Path = f.Name()
 	ret.Writer = bufio.NewWriter(f)
 
-	return ret
+	return ret, nil
 }
 
 // RunDirect executes the plot-formatter with the provided options directly,
@@ -292,7 +313,11 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 	}
 	defer f.Close()
 
-	input_reader := ss.NewPerfmongerLogReader(f)
+	input_reader, err := ss.NewPerfmongerLogReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", opt.PerfmongerFile, err)
+	}
+	defer input_reader.Close()
 	dec := gob.NewDecoder(input_reader)
 
 	var cheader ss.CommonHeader
@@ -338,7 +363,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 
 	f, err = os.Create(opt.CpuFile)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create cpu data file: %w", err)
 	}
 	defer f.Close()
 	cpu_writer := bufio.NewWriter(f)
@@ -348,7 +373,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 
 	f, err = os.Create(opt.MemFile)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create mem data file: %w", err)
 	}
 	defer f.Close()
 	mem_writer := bufio.NewWriter(f)
@@ -361,7 +386,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 		if err == io.EOF {
 			break
 		} else if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("decode record: %w", err)
 		}
 
 		// Disk usage
@@ -369,7 +394,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 			cur_rec.Time, cur_rec.Disk,
 			opt.disk_only_regex)
 		if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("compute disk usage: %w", err)
 		}
 		didx := 0
 
@@ -386,7 +411,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 		for _, dname := range dnames {
 			dusage_entry, ok := (*dusage)[dname]
 			if !ok {
-				panic("device '" + dname + "' not found")
+				return nil, fmt.Errorf("device %q not found in disk usage", dname)
 			}
 
 			if !meta_set {
@@ -397,9 +422,12 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 
 			disk_dat, ok := disk_dat_files[dname]
 			if !ok {
-				disk_dat = makeDiskDatTmpFile(dname, didx)
+				disk_dat, err = makeDiskDatTmpFile(dname, didx)
+				if err != nil {
+					return nil, err
+				}
 				disk_dat_files[dname] = disk_dat
-				defer closeTmpFile(disk_dat.File)
+				defer closeAndRemoveTmpFile(disk_dat.File, disk_dat.Path)
 
 				disk_dat.Writer.WriteString("\n\n\n")
 				disk_dat.Writer.WriteString("# device: " + disk_dat.Name + "\n")
@@ -427,14 +455,17 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 		// Cpu usage
 		cusage, err := ss.GetCpuUsage(prev_rec.Cpu, cur_rec.Cpu)
 		if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("compute cpu usage: %w", err)
 		}
 		for coreid, coreusage := range cusage.CoreUsages {
 			cpu_dat := cpu_dat_files[coreid]
 			if cpu_dat == nil {
-				cpu_dat = makeCpuDatTmpFile(coreid)
+				cpu_dat, err = makeCpuDatTmpFile(coreid)
+				if err != nil {
+					return nil, err
+				}
 				cpu_dat_files[coreid] = cpu_dat
-				defer closeTmpFile(cpu_dat.File)
+				defer closeAndRemoveTmpFile(cpu_dat.File, cpu_dat.Path)
 
 				cpu_dat.Writer.WriteString(fmt.Sprintf("\n\n\n# core: %d\n", coreid))
 				cpu_dat.Writer.WriteString("# elapsed_time\t%usr\t%nice\t%sys\t%iowait\t%hardirq\t%softirq\t%steal\t%guest\t%idle\n")
@@ -467,7 +498,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 
 	f, err = os.Create(opt.DiskFile)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create disk data file: %w", err)
 	}
 	defer f.Close()
 	df_writer := bufio.NewWriter(f)
@@ -475,12 +506,12 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 	for _, dev := range meta.Disk.Devices {
 		disk_dat, ok := disk_dat_files[dev.Name]
 		if !ok {
-			panic(dev.Name)
+			return nil, fmt.Errorf("internal error: no data file for device %q", dev.Name)
 		}
 
-		content, err := ioutil.ReadFile(disk_dat.Path)
+		content, err := readTmpFile(disk_dat.Path)
 		if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("read disk temp file for device %q: %w", dev.Name, err)
 		}
 
 		df_writer.Write(content)
@@ -498,9 +529,9 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 			return nil, fmt.Errorf("failed to flush cpu data for core %d: %v", cpu_dat.CoreId, err)
 		}
 
-		content, err := ioutil.ReadFile(cpu_dat.Path)
+		content, err := readTmpFile(cpu_dat.Path)
 		if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("read cpu temp file for core %d: %w", cpu_dat.CoreId, err)
 		}
 
 		cpu_writer.Write(content)

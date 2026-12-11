@@ -85,13 +85,28 @@ done
 # --- preflight --------------------------------------------------------------
 command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not found on PATH"
 
-DRIVER="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1 | tr -d '[:space:]')"
+DRIVER="$(nvidia-smi -i 0 --query-gpu=driver_version --format=csv,noheader | head -n1 | tr -d '[:space:]')"
 [[ -n "${DRIVER}" ]] || die "could not read driver_version from nvidia-smi"
 DRV="${DRIVER//[^0-9A-Za-z.]/_}"   # sanitize for filenames
 
 mkdir -p "${OUTDIR}"
 PREFIX="${OUTDIR}/nvidia-smi_${DRV}"
 log "driver ${DRIVER} -> fixtures in ${OUTDIR} (prefix nvidia-smi_${DRV})"
+
+# --- 6. version stamp -------------------------------------------------------
+{
+  nvidia-smi --version
+  echo
+  echo "# GPUs:"
+  nvidia-smi -L
+} > "${PREFIX}_version.txt"
+log "wrote $(basename "${PREFIX}_version.txt")"
+
+# --- 4a. idle single snapshot ----------------------------------------------
+# Taken before --load starts the internal load, so it is idle unless a load
+# was started outside this script.
+nvidia-smi --query-gpu="${QUERY}" ${FMT_RAW} > "${PREFIX}_idle.csv"
+log "wrote $(basename "${PREFIX}_idle.csv")"
 
 # --- optional internal load -------------------------------------------------
 LOAD_PID=""
@@ -120,24 +135,11 @@ PY
 fi
 
 # --- warn if idle -----------------------------------------------------------
-UTIL_NOW="$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | head -n1 | tr -d '[:space:]')"
+UTIL_NOW="$(nvidia-smi -i 0 --query-gpu=utilization.gpu --format=csv,noheader,nounits | head -n1 | tr -d '[:space:]')"
 if [[ "${UTIL_NOW:-0}" -lt 5 ]] 2>/dev/null; then
   warn "GPU utilization is ${UTIL_NOW}% -- the load-stream fixture will look idle."
   warn "Start a GPU load first, or re-run with --load."
 fi
-
-# --- 6. version stamp -------------------------------------------------------
-{
-  nvidia-smi --version
-  echo
-  echo "# GPUs:"
-  nvidia-smi -L
-} > "${PREFIX}_version.txt"
-log "wrote $(basename "${PREFIX}_version.txt")"
-
-# --- 4a. idle single snapshot ----------------------------------------------
-nvidia-smi --query-gpu="${QUERY}" ${FMT_RAW} > "${PREFIX}_idle.csv"
-log "wrote $(basename "${PREFIX}_idle.csv")"
 
 # --- 4c. with-header snapshot (locks header-time index/name/uuid handling) ---
 nvidia-smi --query-gpu="${QUERY}" ${FMT_HDR} > "${PREFIX}_with-header.csv"
@@ -184,18 +186,20 @@ PY
 }
 
 log "probing interval floor (this drives #0057's -i alignment check) ..."
+# Probe GPU 0 only: on a multi-GPU host every tick prints one row per GPU,
+# which would put zero deltas between rows of the same tick.
 {
   echo "# nvidia-smi interval-floor probe -- driver ${DRIVER}"
   echo "# requested_interval    median_actual_delta_ms"
 } >> "${PROBE_REPORT}"
 for MS in 50 100 250 500; do
   f="${PREFIX}_probe-${MS}ms.csv"
-  timeout 5s nvidia-smi --query-gpu=timestamp,utilization.gpu \
+  timeout 5s nvidia-smi -i 0 --query-gpu=timestamp,utilization.gpu \
     ${FMT_RAW} -lms "${MS}" > "${f}" || true
   printf '%-22s %s\n' "-lms ${MS}" "$(median_delta_ms "${f}")" >> "${PROBE_REPORT}"
 done
 f="${PREFIX}_probe-1s.csv"
-timeout 5s nvidia-smi --query-gpu=timestamp,utilization.gpu \
+timeout 5s nvidia-smi -i 0 --query-gpu=timestamp,utilization.gpu \
   ${FMT_RAW} -l 1 > "${f}" || true
 printf '%-22s %s\n' "-l 1" "$(median_delta_ms "${f}")" >> "${PROBE_REPORT}"
 

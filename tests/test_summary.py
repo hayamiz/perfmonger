@@ -149,3 +149,44 @@ def test_summary_pager_nonexistent_with_pipe_still_works():
     assert "performance summary" in result.stdout
     # Pager branch is skipped because stdout is not a TTY, so no warning.
     assert "Warning: failed to start pager" not in result.stderr
+
+
+@pytest.mark.parametrize("content", [b"", b"\x00"], ids=["empty", "one-byte"])
+def test_summary_short_file_fails_cleanly(tmp_path, content):
+    """Should report a clean error for a 0-byte or 1-byte log file."""
+    short = tmp_path / "short.pgr"
+    short.write_bytes(content)
+    result = run_perfmonger("summary", str(short), cwd=str(tmp_path))
+    assert result.returncode != 0
+    assert "Error:" in result.stderr
+    assert "panic:" not in result.stderr
+    assert "goroutine " not in result.stderr
+    assert "Usage:" not in result.stderr
+
+
+def test_summary_invalid_disk_only_regex_fails_with_usage():
+    """A bad --disk-only value is a flag error: report it and print usage."""
+    result = run_perfmonger(
+        "summary", "--disk-only", "(", str(DATA_DIR / "busy100.pgr")
+    )
+    assert result.returncode != 0
+    assert "Error: invalid --disk-only regex" in result.stderr
+    assert "Usage:" in result.stderr
+    assert "panic:" not in result.stderr
+    assert result.stdout == ""
+
+
+def test_summary_unknown_flag_prints_usage():
+    """A flag error must still print usage."""
+    result = run_perfmonger("summary", "--bogus", str(DATA_DIR / "busy100.pgr"))
+    assert result.returncode != 0
+    assert "Error: unknown flag: --bogus" in result.stderr
+    assert "Usage:" in result.stderr
+
+
+def test_summary_nonexistent_file_prints_usage(tmp_path):
+    """An argument error must still print usage."""
+    result = run_perfmonger("summary", str(tmp_path / "missing.pgr"))
+    assert result.returncode != 0
+    assert "Error:" in result.stderr
+    assert "Usage:" in result.stderr

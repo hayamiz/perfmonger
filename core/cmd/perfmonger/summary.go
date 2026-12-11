@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	"github.com/hayamiz/perfmonger/core/cmd/perfmonger-core/summarizer"
@@ -52,6 +53,18 @@ func (cmd *summaryCommand) validateAndSetLogfile(args []string) error {
 		return fmt.Errorf("no such file: %s", cmd.SummaryOpt.Logfile)
 	}
 
+	return nil
+}
+
+// validateOptions checks flag values so that a bad value is reported by cobra
+// together with the usage text. The summarizer compiles the regex again for
+// API callers.
+func (cmd *summaryCommand) validateOptions() error {
+	if cmd.SummaryOpt.DiskOnly != "" {
+		if _, err := regexp.Compile(cmd.SummaryOpt.DiskOnly); err != nil {
+			return fmt.Errorf("invalid --disk-only regex: %v", err)
+		}
+	}
 	return nil
 }
 
@@ -173,9 +186,16 @@ func newSummaryCommand() *cobra.Command {
 		Short: "Summarize system performance data",
 		Long:  `Show a summary of a perfmonger log file`,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			return summaryCmd.validateAndSetLogfile(args)
+			if err := summaryCmd.validateAndSetLogfile(args); err != nil {
+				return err
+			}
+			return summaryCmd.validateOptions()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Flag and argument errors were already reported (with usage)
+			// by cobra. Failures from here on are runtime errors, so do
+			// not print usage for them.
+			cmd.SilenceUsage = true
 			// Direct execution - no additional validation needed
 			return summaryCmd.run()
 		},

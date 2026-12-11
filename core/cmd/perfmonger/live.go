@@ -120,7 +120,10 @@ func newLiveCommand() *cobra.Command {
 			return liveCmd.validateOptions()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Direct execution - no additional validation needed
+			// Flag and argument errors were already reported (with usage)
+			// by cobra. Failures from here on are runtime errors, so do
+			// not print usage for them.
+			cmd.SilenceUsage = true
 			return liveCmd.run()
 		},
 	}

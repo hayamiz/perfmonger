@@ -1,0 +1,2 @@
+index, name, uuid, utilization.gpu [%], utilization.memory [%], memory.used [MiB], memory.total [MiB], power.draw [W], power.limit [W], temperature.gpu
+0, Tesla T4, GPU-8f2ec2c8-5957-ed42-b742-17c3506d8dee, 100, 25, 919, 15360, 68.95, 70.00, 58
