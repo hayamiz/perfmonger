@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"syscall"
@@ -468,28 +469,60 @@ func fakeSignalProcess(t *testing.T) *[]signalCall {
 	return calls
 }
 
-func assertNoNonPositiveSignal(t *testing.T, calls *[]signalCall) {
+// assertNoInvalidSignal fails if any recorded call targets a PID that is not
+// positive or that the kernel's 32-bit pid_t would truncate.
+func assertNoInvalidSignal(t *testing.T, calls *[]signalCall) {
 	t.Helper()
 	for _, c := range *calls {
-		if c.pid <= 0 {
-			t.Errorf("signalProcess called with non-positive pid %d (sig %v)", c.pid, c.sig)
+		if c.pid <= 0 || c.pid > math.MaxInt32 {
+			t.Errorf("signalProcess called with invalid pid %d (sig %v)", c.pid, c.sig)
 		}
 	}
 }
 
-var nonPositivePIDs = []int{-1, 0, -12345, -2147483648}
+// invalidSessionPIDs are session file values that must never be signalled:
+// non-positive values, and values above math.MaxInt32, which kill(2) would
+// truncate to a 32-bit pid_t (4294967295 -> -1, 4294967296 -> 0,
+// 8589922247 -> -12345, 9223372036854775807 -> -1).
+var invalidSessionPIDs = []int64{
+	-1, 0, -12345, -2147483648,
+	2147483648, 4294967295, 4294967296, 8589922247, 9223372036854775807,
+}
 
-func TestGetRunningSessionPIDRejectsNonPositivePID(t *testing.T) {
-	for _, pid := range nonPositivePIDs {
-		t.Run(fmt.Sprint(pid), func(t *testing.T) {
+// writeSessionContent writes raw content to the session file in the current
+// TMPDIR.
+func writeSessionContent(t *testing.T, content string) string {
+	t.Helper()
+	sf, err := sessionFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sf, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return sf
+}
+
+// invalidPIDAsInt converts v to int, skipping the test where int is 32 bits.
+func invalidPIDAsInt(t *testing.T, v int64) int {
+	t.Helper()
+	if int64(int(v)) != v {
+		t.Skipf("%d does not fit in int on this platform", v)
+	}
+	return int(v)
+}
+
+func TestGetRunningSessionPIDRejectsInvalidPID(t *testing.T) {
+	for _, v := range invalidSessionPIDs {
+		t.Run(fmt.Sprint(v), func(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			calls := fakeSignalProcess(t)
-			sf := writeSessionPID(t, pid)
+			sf := writeSessionContent(t, fmt.Sprintf("%d\n", v))
 
 			if got := newRecordCommandStruct().getRunningSessionPID(); got != 0 {
 				t.Errorf("getRunningSessionPID() = %d, want 0", got)
 			}
-			assertNoNonPositiveSignal(t, calls)
+			assertNoInvalidSignal(t, calls)
 			if _, err := os.Stat(sf); err != nil {
 				t.Errorf("session file must be left in place: %v", err)
 			}
@@ -497,12 +530,12 @@ func TestGetRunningSessionPIDRejectsNonPositivePID(t *testing.T) {
 	}
 }
 
-func TestKillSessionRejectsNonPositivePID(t *testing.T) {
-	for _, pid := range nonPositivePIDs {
-		t.Run(fmt.Sprint(pid), func(t *testing.T) {
+func TestKillSessionRejectsInvalidPID(t *testing.T) {
+	for _, v := range invalidSessionPIDs {
+		t.Run(fmt.Sprint(v), func(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			calls := fakeSignalProcess(t)
-			sf := writeSessionPID(t, pid)
+			sf := writeSessionContent(t, fmt.Sprintf("%d\n", v))
 
 			err := newRecordCommandStruct().killSession()
 			if err == nil || err.Error() != "no session running" {
@@ -518,16 +551,17 @@ func TestKillSessionRejectsNonPositivePID(t *testing.T) {
 	}
 }
 
-func TestRemoveStaleSessionFileIgnoresNonPositivePID(t *testing.T) {
-	for _, pid := range nonPositivePIDs {
-		t.Run(fmt.Sprint(pid), func(t *testing.T) {
+func TestRemoveStaleSessionFileIgnoresInvalidPID(t *testing.T) {
+	for _, v := range invalidSessionPIDs {
+		t.Run(fmt.Sprint(v), func(t *testing.T) {
+			pid := invalidPIDAsInt(t, v)
 			t.Setenv("TMPDIR", t.TempDir())
 			calls := fakeSignalProcess(t)
-			sf := writeSessionPID(t, pid)
+			sf := writeSessionContent(t, fmt.Sprintf("%d\n", v))
 
 			removeStaleSessionFile(pid)
 
-			assertNoNonPositiveSignal(t, calls)
+			assertNoInvalidSignal(t, calls)
 			if _, err := os.Stat(sf); err != nil {
 				t.Errorf("session file must be left in place: %v", err)
 			}
