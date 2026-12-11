@@ -255,6 +255,14 @@ whether that suffices or record should also abort).
 - **Other open tickets that interact.** #0071 (recorder ignores ReadStat errors) touches the same loop lines; coordinate or land after it. #0066 still needs a real GPU and gives the nvidia-smi minimum `-l` value; the provisional constant stays until then.
 - **Still no user decision.** All design points have documented defaults; the remaining risk is size (14-18 files, new subsystem), so the work should be split into at least two worktree passes: (1) collector + record + play + stub tests, (2) plotformatter/viewer + README + tools/gpu-smoke.sh.
 
+**Real-hardware results from #0066 (2026-12-11, g4dn.xlarge / Tesla T4, driver 595.112.13).** Fixtures and a README are in `spec/data/gpu/`.
+- Interval floor: `-lms` is honored down to at least 10 ms (measured 11 ms). So the provisional floor can be replaced by a 10 ms constant when the child uses `-lms <interval in ms>`. Every perfmonger interval of 10 ms or more is then accepted, and only `-i` below 0.01 s needs the startup error. Use `-lms` rather than `-l` (whole seconds only).
+- Each nvidia-smi interval comes out about 1 ms longer than requested (51 ms for 50, 1002 ms for 1 s). The stream drifts slowly against the recorder's clock, which the latest-value design already tolerates. Staleness checks should allow for it.
+- `fan.speed` reads `[N/A]` on a T4 (`*_na-sample.csv`, 11 columns). No `[Not Supported]` value was observed, so unit tests for it stay synthetic.
+- `power.draw` can exceed `power.limit` (93.32 W against 70 W in `*_ramp-stream.csv`). Do not validate or clamp it.
+- An unknown query field prints `Field "<name>" is not a valid field to query.` and exits 2. The stub can mimic this for the failure-path tests.
+- Use `*_ramp-stream.csv` (0 -> 100 -> 74 -> 0 % utilization) as the primary replay fixture. `*_load-stream.csv` stays at 100 % utilization.
+
 ## Environment for Implementation & Verification
 
 The CI/dev host (and the devcontainer, a plain `ubuntu:24.04` image — see
