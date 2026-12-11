@@ -186,6 +186,7 @@ func writeShiftedLog(t *testing.T, shift time.Duration) string {
 	}
 	defer f.Close()
 	r := ss.NewPerfmongerLogReader(f)
+	defer r.Close()
 	dec := gob.NewDecoder(r)
 
 	path := filepath.Join(t.TempDir(), "shifted.pgr")
