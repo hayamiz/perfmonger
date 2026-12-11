@@ -2,7 +2,7 @@
 title: play ignores --disk-only (the regex is never compiled on the cobra path)
 type: bug
 priority: medium
-status: open
+status: resolved
 created: 2026-12-11
 updated: 2026-12-11
 ---
@@ -50,3 +50,26 @@ Recommended fix (follows summary's convention, so every caller of the core API i
 4. Verify with the commands in doc/tickets/CLAUDE.md.
 
 No open design questions: the exit code and message wording follow existing conventions.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- 6f95f5b fix(player): compile --disk-only in runDirect
+- f00f0a7 fix(play,summary): validate --disk-only in PreRunE so usage is printed
+
+Changes:
+- `player.runDirect` compiles `DiskOnly` into `DiskOnlyRegex` when the regex is nil and the string is not empty. The error reads `invalid --disk-only regex %q: %w`. This covers API callers, following summary's convention.
+- `play` and `summary` also validate the regex in PreRunE, as `plot` does, so a bad value is treated as a flag error and prints usage. This is needed because #0018 silences usage for runtime errors.
+- `play --disk-only '^sda1$'` now shows only sda1, and a filter that matches nothing gives `"devices": []`. An invalid regex exits 1 with `Error:` and usage. Output with an empty filter or without the flag is unchanged.
+
+Tests:
+- Go: `TestRunDirectInvalidDiskOnlyReturnsError` and `TestRunDirectDiskOnlyFiltersDevices`.
+- pytest: `test_play_invalid_disk_only_regex_fails_cleanly` (asserts usage), `test_play_disk_only_keeps_matching_device`, `test_play_disk_only_without_match_shows_no_devices` and `test_summary_invalid_disk_only_regex_fails_with_usage`.
+- Mutation-checked: removing the compile, or the PreRunE validation, fails these tests.
+
+Note: `plot` words its error `invalid disk-only regex` (without the dashes); it was left unchanged.
+
+Verification on branch `fix/low-mechanical-tickets`: `make build` (it now always rebuilds, #0073); `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (87 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS for the #0018/#0049/#0070 group, with should-fix items (untested plotformatter error paths, bad --disk-only values no longer printing usage, plot pytests passing vacuously without gnuplot), all addressed; the follow-up commits were then re-reviewed: PASS, with nits only (the two defense-in-depth PID guards are not pinned by tests on their own, the unused `makeMemDatTmpFile` does not use the new `createTmpFile` seam, and `plot --disk-only '('` printing usage is checked by hand but has no pytest).

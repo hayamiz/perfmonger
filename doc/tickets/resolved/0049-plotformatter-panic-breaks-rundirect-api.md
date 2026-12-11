@@ -2,7 +2,7 @@
 title: panic() used throughout runPlotFormat breaks the RunDirect library API
 type: bug
 priority: high
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -65,3 +65,31 @@ Plan:
 4. Run the verification commands from doc/tickets/CLAUDE.md (`cd core && go test ./cmd/...`, pytest).
 
 Do not wrap the body in `recover()` inside `RunDirect`; that masks programming bugs.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- dc97228 fix(plotformatter): return errors instead of panicking
+- b8395bf test(plotformatter): cover the remaining error paths
+
+Changes (core/cmd/perfmonger-core/plotformatter/plotformatter.go):
+- All 13 panics on the RunDirect path now return wrapped errors: 10 in `runPlotFormat` and 3 in the `make*DatTmpFile` helpers, which now return `(*T, error)`. Only the CLI-legacy `parseArgs` still panics.
+- The #0050 cleanup (deferred `closeAndRemoveTmpFile`) is unchanged and still runs on every error path.
+- Two small seams were added for tests, `createTmpFile` and `readTmpFile`, next to the existing `closeTmpFile` and `flushWriter`.
+- `plot` on a truncated log now exits 1 with `Error: ... decode record: unexpected EOF` instead of a panic. The truncation policy itself is #0044 and is unchanged.
+
+Tests:
+- Go:
+  - `TestRunPlotFormatRemovesTmpFilesOnDecodeError` (rewritten from the panic test).
+  - `TestRunPlotFormatUncreatableOutputReturnsError` (cpu, mem and disk) and `TestRunPlotFormatTmpFileCreateFailureReturnsError`.
+  - `TestRunPlotFormatDiskUsageErrorReturnsError` and `TestRunPlotFormatCpuUsageErrorReturnsError` (crafted logs).
+  - `TestRunPlotFormatPerFileTmpErrorsReturnError` (temp-file create and read, for cpu and for disk).
+- pytest: `test_plot_truncated_file_fails_cleanly` (`@requires_gnuplot`, because plot checks for gnuplot before formatting).
+- Mutation-checked: each error return, reverted to `panic(err)`, fails a test.
+
+Follow-up (pre-existing, out of scope): `GetCpuUsage` and `GetDiskUsage1` in core/internal/perfmonger/usage.go dereference a nil Cpu or Disk section, so a log with such a record can still panic inside them.
+
+Verification on branch `fix/low-mechanical-tickets`: `make build` (it now always rebuilds, #0073); `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (87 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS for the #0018/#0049/#0070 group, with should-fix items (untested plotformatter error paths, bad --disk-only values no longer printing usage, plot pytests passing vacuously without gnuplot), all addressed; the follow-up commits were then re-reviewed: PASS, with nits only (the two defense-in-depth PID guards are not pinned by tests on their own, the unused `makeMemDatTmpFile` does not use the new `createTmpFile` seam, and `plot --disk-only '('` printing usage is checked by hand but has no pytest).

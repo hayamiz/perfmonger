@@ -2,7 +2,7 @@
 title: Session PID file content is not validated, so record --kill can signal every user process
 type: bug
 priority: high
-status: open
+status: resolved
 created: 2026-12-11
 updated: 2026-12-11
 ---
@@ -58,3 +58,30 @@ Verified against HEAD (branch fix/low-mechanical-tickets).
 4. Tests in record_test.go (each with `t.Setenv("TMPDIR", t.TempDir())`, matching the existing tests, so the real `/tmp/perfmonger-<user>-session.pid` is never touched): table test over contents `-1`, `0`, `-12345`, `-2147483648` (and maybe a value above int range) writing the file then asserting `getRunningSessionPID() == 0` and the file still exists. For `killSession`, assert it returns the 'no session running' error for those contents. Tests must never place a non-positive PID anywhere that reaches `Kill` with SIGINT; with the fix, the only `Kill` reached is none (guard returns before). If wanted, inject the signal function to prove it is not called, but that is not required because the guard precedes every Kill.
 
 **Part B, optional hardening (split into a follow-up ticket):** check that the session file is a regular file (`Lstat`, not a symlink; open with `O_NOFOLLOW`) and owned by the current uid before trusting it, and create it in `WriteSessionFile` with `O_EXCL|O_NOFOLLOW` and mode 0600 (it currently uses `ioutil.WriteFile` mode 0644, which follows symlinks, and the lock file is also in shared /tmp). Another hardening is to verify `/proc/<pid>/cmdline` looks like perfmonger before sending SIGINT, since a planted positive PID of any process of the same user is still killed. These involve policy choices (what to do on a foreign-owned file: error, ignore, or remove; whether to move the files to `$XDG_RUNTIME_DIR`; compatibility with the Python tests that read the `/tmp` path), so they need a user decision. They are not needed to close the PID <= 0 bug, so Part A can ship alone.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets` (Part A; Part B, the ownership/O_NOFOLLOW hardening, is not done).
+
+- 68033b2 fix(record): reject non-positive PIDs read from the session file
+- ac4d92c fix(record): reject session PIDs that kill(2) would truncate
+
+Changes (core/cmd/perfmonger/record.go):
+- Every kill(2) call goes through a new package variable `signalProcess` (default `syscall.Kill`), so tests can use a fake.
+- Session PIDs are parsed by `parseSessionPID` and accepted only if `validSessionPID` holds: `0 < pid <= math.MaxInt32`.
+  - The upper bound was added after review. kill(2) takes a 32-bit pid_t, so the kernel turned 4294967295 into -1, and that value passed the first `pid <= 0` guard.
+- `getRunningSessionPID` reports an invalid file as "no session". It sends no signal and leaves the file in place.
+- `killSession` and `removeStaleSessionFile` refuse invalid PIDs as defense in depth.
+- `record --kill` with such a file prints "No perfmonger record session is running." and signals nothing.
+
+Tests (record_test.go):
+- `TestGetRunningSessionPIDRejectsInvalidPID`, `TestKillSessionRejectsInvalidPID` and `TestRemoveStaleSessionFileIgnoresInvalidPID`.
+- They are table tests over -1, 0, -12345, -2147483648, 2147483648, 4294967295, 4294967296, 8589922247 and 9223372036854775807.
+- Each installs a fake `signalProcess` before writing the file. The fake never calls the real syscall, so a reverted guard cannot signal anything.
+- Mutation-checked: removing the check in `parseSessionPID`, the `pid > 0` condition, or only the upper bound fails the tests. The guards at the top of `killSession` and `removeStaleSessionFile` are defense in depth: with `parseSessionPID` in place, removing either alone changes nothing observable, so no test pins them.
+
+Follow-up: Part B. Before trusting the session file in the shared /tmp, check that it is a regular file owned by the current user (O_NOFOLLOW, 0600). Also consider checking that the PID is a perfmonger process. This needs a user decision and can be split into its own ticket.
+
+Verification on branch `fix/low-mechanical-tickets`: `make build` (it now always rebuilds, #0073); `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (87 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: REJECT for the #0069/#0072/#0073 group, because session PIDs above math.MaxInt32 were truncated by kill(2) to -1/0/-N (fixed in ac4d92c); #0072 and #0073 had no findings beyond nits; the follow-up commits were then re-reviewed: PASS, with nits only (the two defense-in-depth PID guards are not pinned by tests on their own, the unused `makeMemDatTmpFile` does not use the new `createTmpFile` seam, and `plot --disk-only '('` printing usage is checked by hand but has no pytest).

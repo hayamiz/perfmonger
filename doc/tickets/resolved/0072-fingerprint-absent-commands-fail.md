@@ -2,7 +2,7 @@
 title: fingerprint runCommand reports absent optional commands as step failures
 type: bug
 priority: low
-status: open
+status: resolved
 created: 2026-12-11
 updated: 2026-12-11
 ---
@@ -43,3 +43,26 @@ Plan (part 1, mechanical):
 - Verify with `cd core && go test ./cmd/...` and tests/test_fingerprint.py.
 
 Part 2 (non-zero exit of an installed command) is a separate behavior decision. Options: (a) keep recording all non-zero exits (simplest, matches the ticket's literal minimum, leaves `fdisk -l` as non-root potentially "failed"); (b) never record non-zero exits (hides real failures such as a crashing lscpu, and partially reverts #0031's intent); (c) per-call "best-effort" flag or a list of commands whose non-zero exit is tolerated (e.g. fdisk, sysctl). Recommended default: (a), i.e. do part 1 only and file a follow-up if non-root fdisk noise is a problem, since part 1 alone resolves the "absent command" bug the ticket title describes.
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- c87451c fix(fingerprint): do not record absent commands as step failures
+
+Changes (core/cmd/perfmonger/fingerprint.go):
+- `runCommand` still returns every error to its caller. It no longer appends errors that satisfy `errors.Is(err, exec.ErrNotFound)` to `f.errors`.
+- A non-zero exit of an installed command is still recorded, as decided at triage. So `fdisk -l` as non-root may still show as failed.
+- All 16 callers only use the output (`if output, _ := ...; len(output) > 0`), so they are unaffected.
+
+Tests:
+- `TestRunCommandRecordsErrorOnFailure` was replaced by `TestRunCommandAbsentIsNotRecorded` and `TestRunCommandFailureIsRecorded` (uses `false`).
+- The reviewer ran `fingerprint` with an empty PATH, the normal PATH, and a non-executable `lscpu` on PATH. No step showed as failed.
+
+Review nits, not changed:
+- With an empty or broken PATH, every step shows "done" and the archive is nearly empty, with no warning. Printing "skipped (not installed)" could help.
+- There is no pytest end-to-end case with a restricted PATH.
+
+Verification on branch `fix/low-mechanical-tickets`: `make build` (it now always rebuilds, #0073); `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (87 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: REJECT for the #0069/#0072/#0073 group, because session PIDs above math.MaxInt32 were truncated by kill(2) to -1/0/-N (fixed in ac4d92c); #0072 and #0073 had no findings beyond nits; the follow-up commits were then re-reviewed: PASS, with nits only (the two defense-in-depth PID guards are not pinned by tests on their own, the unused `makeMemDatTmpFile` does not use the new `createTmpFile` seam, and `plot --disk-only '('` printing usage is checked by hand but has no pytest).

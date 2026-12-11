@@ -2,7 +2,7 @@
 title: NewPerfmongerLogReader panics on empty or short input instead of returning an error
 type: bug
 priority: high
-status: open
+status: resolved
 created: 2026-05-29
 updated: 2026-12-11
 ---
@@ -64,3 +64,33 @@ Plan (single change, worktree):
 3. CLI output and exit code for 0/1-byte input: cobra prints `Error: ...` to stderr and main exits 1 (main.go:88-89); plot prints `[ERROR] ...` and exits 1 via its own path. No usage dump should be printed for a runtime error (see the SilenceUsage handling done in #0028 for live; check that play/summary/plot set it, otherwise the usage text will follow the error, which is cosmetic).
 4. Update the four test call sites to the two-value form.
 5. Tests: Go unit tests in utils_test.go for empty, 1-byte, magic-only `1f 8b` (gzip header error), valid plain, valid gzip, asserting `errors.Is(err, ErrEmptyLog)` for the first two and no panic; a player_test case that `runDirect` on a 0-byte file returns an error; pytest cases in tests/test_play.py, tests/test_summary.py and tests/test_plot.py for an empty and a 1-byte file using the existing `_assert_clean_failure` helper pattern (non-zero exit, no "panic:" or "goroutine" in stderr).
+
+## Resolution
+
+Fixed on branch `fix/low-mechanical-tickets`.
+
+- fc11fb4 fix(logreader): return errors for short or bad-gzip input and silence usage on runtime errors
+- a3fcf24 test(plot,summary): require gnuplot for formatter failures, keep usage on flag errors, drop template leftovers
+- e5388fa test(logreader): assert the ErrEmptyLog and gzip error chains survive wrapping
+
+Changes:
+- `NewPerfmongerLogReader` (core/internal/perfmonger/utils.go) now returns `(io.ReadCloser, error)`.
+  - 0- and 1-byte input returns an error wrapping the new exported `ErrEmptyLog`.
+  - A bad gzip header returns `open gzip stream: %w`.
+  - Other Peek errors are wrapped.
+- All callers (player, summarizer, plotformatter) and test call sites propagate the error.
+- `play`, `summary` and `plot` on a 0- or 1-byte file now exit 1 with `Error: ...` instead of `panic: EOF` (exit 2).
+- Scope addition (decided during triage): `play`, `summary` and `plot` set `cmd.SilenceUsage = true` at the start of RunE, as `live` does. Runtime errors no longer print cobra's usage text. Flag errors, argument errors (missing or nonexistent file) and bad flag values (validated in PreRunE, see #0070) still print usage.
+
+Tests:
+- Go: `TestNewPerfmongerLogReaderShortInput`, `TestNewPerfmongerLogReaderBadGzipHeader` (asserts `errors.Is(err, io.ErrUnexpectedEOF)`), `TestNewPerfmongerLogReaderValidPlain`, `TestRunDirectShortLogReturnsError` (player), `TestRunDirectEmptyLogWrapsErrEmptyLog` (summarizer) and `TestRunPlotFormatEmptyLogWrapsErrEmptyLog`.
+- pytest: `test_{play,summary,plot}_short_file_fails_cleanly[empty|one-byte]` (the plot cases are `@requires_gnuplot` and assert the error text), `test_play_runtime_error_omits_usage`, `test_play_flag_error_prints_usage`, and `test_{summary,plot}_{unknown_flag,nonexistent_file}_prints_usage`.
+- Mutation-checked: reverting the Peek error to a panic, turning any `%w` into `%v`, and dropping any SilenceUsage line each fail a test.
+
+Unchanged on purpose:
+- An empty gzip stream still plays and summarizes to nothing (exit 0); plot says "empty log file" (exit 1).
+- The player's message says `read log:` without the path, while the others say `read <path>:`.
+
+Verification on branch `fix/low-mechanical-tickets`: `make build` (it now always rebuilds, #0073); `go test -race -count=1 ./...` and `go vet ./...` in core/; `go test -cover` and `go vet` in core/internal/perfmonger; `uv run pytest -q` (87 passed, 1 skipped).
+
+Review: no human review (waived by the user on 2026-12-11). Independent review by a Fable subagent: PASS for the #0018/#0049/#0070 group, with should-fix items (untested plotformatter error paths, bad --disk-only values no longer printing usage, plot pytests passing vacuously without gnuplot), all addressed; the follow-up commits were then re-reviewed: PASS, with nits only (the two defense-in-depth PID guards are not pinned by tests on their own, the unused `makeMemDatTmpFile` does not use the new `createTmpFile` seam, and `plot --disk-only '('` printing usage is checked by hand but has no pytest).
