@@ -447,3 +447,90 @@ func TestKillSessionWaitsForLockBeforeRemoving(t *testing.T) {
 		t.Errorf("session file written under the lock must survive: %v", err)
 	}
 }
+
+type signalCall struct {
+	pid int
+	sig syscall.Signal
+}
+
+// fakeSignalProcess replaces signalProcess with a recorder that never calls
+// the real syscall and always fails, so that a test feeding non-positive PIDs
+// cannot signal real processes even if the guards under test are removed.
+func fakeSignalProcess(t *testing.T) *[]signalCall {
+	t.Helper()
+	calls := &[]signalCall{}
+	orig := signalProcess
+	signalProcess = func(pid int, sig syscall.Signal) error {
+		*calls = append(*calls, signalCall{pid, sig})
+		return syscall.ESRCH
+	}
+	t.Cleanup(func() { signalProcess = orig })
+	return calls
+}
+
+func assertNoNonPositiveSignal(t *testing.T, calls *[]signalCall) {
+	t.Helper()
+	for _, c := range *calls {
+		if c.pid <= 0 {
+			t.Errorf("signalProcess called with non-positive pid %d (sig %v)", c.pid, c.sig)
+		}
+	}
+}
+
+var nonPositivePIDs = []int{-1, 0, -12345, -2147483648}
+
+func TestGetRunningSessionPIDRejectsNonPositivePID(t *testing.T) {
+	for _, pid := range nonPositivePIDs {
+		t.Run(fmt.Sprint(pid), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			calls := fakeSignalProcess(t)
+			sf := writeSessionPID(t, pid)
+
+			if got := newRecordCommandStruct().getRunningSessionPID(); got != 0 {
+				t.Errorf("getRunningSessionPID() = %d, want 0", got)
+			}
+			assertNoNonPositiveSignal(t, calls)
+			if _, err := os.Stat(sf); err != nil {
+				t.Errorf("session file must be left in place: %v", err)
+			}
+		})
+	}
+}
+
+func TestKillSessionRejectsNonPositivePID(t *testing.T) {
+	for _, pid := range nonPositivePIDs {
+		t.Run(fmt.Sprint(pid), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			calls := fakeSignalProcess(t)
+			sf := writeSessionPID(t, pid)
+
+			err := newRecordCommandStruct().killSession()
+			if err == nil || err.Error() != "no session running" {
+				t.Errorf("killSession() error = %v, want \"no session running\"", err)
+			}
+			if len(*calls) != 0 {
+				t.Errorf("no signal expected, got %v", *calls)
+			}
+			if _, err := os.Stat(sf); err != nil {
+				t.Errorf("session file must be left in place: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemoveStaleSessionFileIgnoresNonPositivePID(t *testing.T) {
+	for _, pid := range nonPositivePIDs {
+		t.Run(fmt.Sprint(pid), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			calls := fakeSignalProcess(t)
+			sf := writeSessionPID(t, pid)
+
+			removeStaleSessionFile(pid)
+
+			assertNoNonPositiveSignal(t, calls)
+			if _, err := os.Stat(sf); err != nil {
+				t.Errorf("session file must be left in place: %v", err)
+			}
+		})
+	}
+}

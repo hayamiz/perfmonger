@@ -149,10 +149,14 @@ func lockFilePath() string {
 	return filepath.Join(os.TempDir(), ".perfmonger.lock")
 }
 
+// signalProcess sends a signal to a process. It is a package variable so that
+// tests can verify, without signalling anything real, which PIDs are targeted.
+var signalProcess = syscall.Kill
+
 // killSession kills a running background session (Ruby-compatible)
 func (cmd *recordCommand) killSession() error {
 	pid := cmd.getRunningSessionPID()
-	if pid == 0 {
+	if pid <= 0 {
 		fmt.Fprintln(os.Stderr, "[ERROR] No perfmonger record session is running.")
 		return fmt.Errorf("no session running")
 	}
@@ -160,7 +164,7 @@ func (cmd *recordCommand) killSession() error {
 	// Send SIGINT and wait with exponential backoff (Ruby-compatible)
 	sleepTime := 50 * time.Millisecond
 	for try := 0; try < 5; try++ {
-		if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
+		if err := signalProcess(pid, syscall.SIGINT); err != nil {
 			// Process already gone — success
 			break
 		}
@@ -169,7 +173,7 @@ func (cmd *recordCommand) killSession() error {
 	}
 
 	// Final check: is the process still alive?
-	if err := syscall.Kill(pid, 0); err == nil {
+	if err := signalProcess(pid, 0); err == nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Cannot stop perfmonger record session correctly. PID=%d\n", pid)
 		return fmt.Errorf("failed to stop session PID=%d", pid)
 	}
@@ -186,6 +190,12 @@ func (cmd *recordCommand) killSession() error {
 // file written by a recorder that started after deadPID was observed dead.
 // If the lock cannot be taken, nothing is removed; a later call cleans up.
 func removeStaleSessionFile(deadPID int) {
+	// A non-positive PID never names a single dead process (kill(2) would
+	// address a process group or every process), so never act on one.
+	if deadPID <= 0 {
+		return
+	}
+
 	sf, err := sessionFilePath()
 	if err != nil {
 		return
@@ -209,7 +219,7 @@ func removeStaleSessionFile(deadPID int) {
 	if err != nil || currentPID != deadPID {
 		return
 	}
-	if syscall.Kill(deadPID, 0) == nil {
+	if signalProcess(deadPID, 0) == nil {
 		return
 	}
 	os.Remove(sf)
@@ -273,9 +283,14 @@ func (cmd *recordCommand) getRunningSessionPID() int {
 	if err != nil {
 		return 0
 	}
+	// Reject non-positive values: kill(2) treats 0 and negative PIDs as process
+	// groups or every process, so such a file is invalid and never signalled.
+	if pid <= 0 {
+		return 0
+	}
 
 	// Check if the process is actually alive
-	if err := syscall.Kill(pid, 0); err != nil {
+	if err := signalProcess(pid, 0); err != nil {
 		// Process is dead — clean up stale session file
 		removeStaleSessionFile(pid)
 		return 0
