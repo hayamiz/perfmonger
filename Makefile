@@ -1,4 +1,4 @@
-.PHONY: build test vet cross-build clean tools release-check
+.PHONY: build FORCE test vet cross-build clean tools release-check
 
 # Default target platform: current host.
 # Override with `make build GOOS=linux GOARCH=arm64` etc.
@@ -26,7 +26,11 @@ GORELEASER := $(GOBIN_DIR)/goreleaser
 
 build: $(PERFMONGER_BIN)
 
-$(PERFMONGER_BIN):
+# Always run go build (it has its own cache), so that make never reports a
+# stale binary as up to date after Go sources change.
+FORCE:
+
+$(PERFMONGER_BIN): FORCE
 	mkdir -p $(BIN_DIR)
 	cd core/cmd/perfmonger && GOOS=$(GOOS) GOARCH=$(GOARCH) go build -o ../../../$(PERFMONGER_BIN) .
 
