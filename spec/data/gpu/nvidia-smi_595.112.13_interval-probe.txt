@@ -1,0 +1,13 @@
+# nvidia-smi interval-floor probe -- driver 595.112.13
+# requested_interval    median_actual_delta_ms
+-lms 10                11.0
+-lms 20                21.0
+-lms 30                31.0
+-lms 50                51.0
+-lms 100               101.0
+-lms 250               251.0
+-lms 500               501.0
+-l 1                   1002.0
+# The 10/20/30 ms rows come from a separate 3 s probe each (nvidia-smi ended
+# only by the timeout and printed nothing on stderr); the other rows are the
+# output of tools/capture-nvidia-smi-fixtures.sh --load.

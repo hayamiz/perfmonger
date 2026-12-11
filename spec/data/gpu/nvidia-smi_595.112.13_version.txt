@@ -1,0 +1,7 @@
+NVIDIA-SMI version  : 595.112.13
+NVML version        : 595.112
+DRIVER version      : 595.112.13
+CUDA Version        : 13.2
+
+# GPUs:
+GPU 0: Tesla T4 (UUID: GPU-8f2ec2c8-5957-ed42-b742-17c3506d8dee)
