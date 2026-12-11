@@ -253,6 +253,7 @@ func runDirect(option *PlayerOption, stdout io.Writer) error {
 		defer f.Close()
 	}
 	input_reader := ss.NewPerfmongerLogReader(in)
+	defer input_reader.Close()
 	dec := gob.NewDecoder(input_reader)
 
 	out = bufio.NewWriter(stdout)

@@ -102,6 +102,7 @@ func RunDirect(option *SummaryOption, out io.Writer) error {
 	defer f.Close()
 
 	input_reader := ss.NewPerfmongerLogReader(f)
+	defer input_reader.Close()
 	dec := gob.NewDecoder(input_reader)
 
 	err = dec.Decode(&cheader)

@@ -293,6 +293,7 @@ func runPlotFormat(opt *CmdOption) (*PlotMeta, error) {
 	defer f.Close()
 
 	input_reader := ss.NewPerfmongerLogReader(f)
+	defer input_reader.Close()
 	dec := gob.NewDecoder(input_reader)
 
 	var cheader ss.CommonHeader
