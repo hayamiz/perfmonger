@@ -156,10 +156,7 @@ def test_summary_short_file_fails_cleanly(tmp_path, content):
     """Should report a clean error for a 0-byte or 1-byte log file."""
     short = tmp_path / "short.pgr"
     short.write_bytes(content)
-    args = ["summary", str(short)]
-    if "summary" == "plot":
-        args += ["-o", str(tmp_path)]
-    result = run_perfmonger(*args, cwd=str(tmp_path))
+    result = run_perfmonger("summary", str(short), cwd=str(tmp_path))
     assert result.returncode != 0
     assert "Error:" in result.stderr
     assert "panic:" not in result.stderr
@@ -177,3 +174,19 @@ def test_summary_invalid_disk_only_regex_fails_with_usage():
     assert "Usage:" in result.stderr
     assert "panic:" not in result.stderr
     assert result.stdout == ""
+
+
+def test_summary_unknown_flag_prints_usage():
+    """A flag error must still print usage."""
+    result = run_perfmonger("summary", "--bogus", str(DATA_DIR / "busy100.pgr"))
+    assert result.returncode != 0
+    assert "Error: unknown flag: --bogus" in result.stderr
+    assert "Usage:" in result.stderr
+
+
+def test_summary_nonexistent_file_prints_usage(tmp_path):
+    """An argument error must still print usage."""
+    result = run_perfmonger("summary", str(tmp_path / "missing.pgr"))
+    assert result.returncode != 0
+    assert "Error:" in result.stderr
+    assert "Usage:" in result.stderr

@@ -99,12 +99,13 @@ def test_plot_disk_only_option(tmp_path):
     assert total_write_iops == pytest.approx(0.01, abs=1.67)
 
 
+@requires_gnuplot
 @pytest.mark.timeout(30)
 def test_plot_truncated_file_fails_cleanly(tmp_path):
     """Should exit non-zero without a Go panic trace for a truncated log.
 
-    The failure happens in the data formatter before gnuplot is started, so
-    this test does not need gnuplot.
+    plot checks for gnuplot before it runs the data formatter, so this test
+    needs gnuplot to reach the formatter's decode error.
     """
     data = (DATA_DIR / "busy100.pgr").read_bytes()
     truncated = tmp_path / "truncated.pgr"
@@ -116,19 +117,36 @@ def test_plot_truncated_file_fails_cleanly(tmp_path):
     assert "panic:" not in result.stderr
     assert "goroutine " not in result.stderr
     assert "Error:" in result.stderr
+    assert "decode record" in result.stderr
 
 
+@requires_gnuplot
 @pytest.mark.parametrize("content", [b"", b"\x00"], ids=["empty", "one-byte"])
 def test_plot_short_file_fails_cleanly(tmp_path, content):
     """Should report a clean error for a 0-byte or 1-byte log file."""
     short = tmp_path / "short.pgr"
     short.write_bytes(content)
-    args = ["plot", str(short)]
-    if "plot" == "plot":
-        args += ["-o", str(tmp_path)]
+    args = ["plot", str(short), "-o", str(tmp_path)]
     result = run_perfmonger(*args, cwd=str(tmp_path))
     assert result.returncode != 0
     assert "Error:" in result.stderr
+    assert "empty or truncated" in result.stderr
     assert "panic:" not in result.stderr
     assert "goroutine " not in result.stderr
     assert "Usage:" not in result.stderr
+
+
+def test_plot_unknown_flag_prints_usage(tmp_path):
+    """A flag error must still print usage."""
+    result = run_perfmonger("plot", "--bogus", str(DATA_DIR / "busy100.pgr"), cwd=str(tmp_path))
+    assert result.returncode != 0
+    assert "Error: unknown flag: --bogus" in result.stderr
+    assert "Usage:" in result.stderr
+
+
+def test_plot_nonexistent_file_prints_usage(tmp_path):
+    """An argument error must still print usage."""
+    result = run_perfmonger("plot", str(tmp_path / "missing.pgr"), cwd=str(tmp_path))
+    assert result.returncode != 0
+    assert "Error:" in result.stderr
+    assert "Usage:" in result.stderr
