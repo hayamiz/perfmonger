@@ -252,7 +252,10 @@ Follow-up the same day (optional Scope items):
 - `tools/capture-nvidia-smi-fixtures.sh` was fixed for this run.
   - The interval probe, the driver query and the idle check read GPU 0 only (`-i 0`). Before, a multi-GPU host printed one row per GPU on each tick, which made the probe's median delta about 0 ms.
   - The idle snapshot is now taken before `--load` starts the load.
-- MIG, not captured. `p5.4xlarge` (1x H100, the cheapest MIG-capable type in Tokyo) returned InsufficientInstanceCapacity in ap-northeast-1c on all 31 attempts over 62 minutes (10:23-11:25 UTC). The user had set a one-hour limit, so the attempt was abandoned. #0057 notes the MIG behavior as unverified.
+- MIG, not captured. `p5.4xlarge` (1x H100) is the cheapest MIG-capable type, and no capacity for it was found. The user had set a limit of about one hour per attempt.
+  - Tokyo: InsufficientInstanceCapacity in ap-northeast-1c (the only Tokyo AZ that offers it) on all 31 attempts over 62 minutes (10:23-11:25 UTC).
+  - US: 29 rounds over 60 minutes (12:09-13:09 UTC), each round trying all 13 AZs that offer it in us-east-1 (6), us-east-2 (3) and us-west-2 (4). CloudTrail shows that every RunInstances call failed with `Server.InsufficientInstanceCapacity`, so no instance was created.
+  - #0057 notes the MIG behavior as unverified.
 - Not attempted: `[Not Supported]` values, which do not occur with the Tier 1 fields on a T4.
 
 Review: no code changed, so no evaluator was run. The checksums of the bundle on the instance and of the local copy were compared and matched (sha256 prefix 02e9fc5dde975b3a).

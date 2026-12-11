@@ -266,7 +266,7 @@ whether that suffices or record should also abort).
   - The header row, the 10 columns and the number formats match driver 595, so one parser covers both.
   - The interval floor is the same (10 ms requested -> 12 ms measured).
   - Each tick prints one row per GPU in index order. The parser must group rows by `index` and must not treat each row as a new sample. `*_4gpu-load-stream.csv` has GPU 0 under load and GPUs 1-3 idle.
-- MIG was not captured: no `p5.4xlarge` (H100) capacity was available in ap-northeast-1c for 62 minutes. How `--query-gpu` reports a MIG-enabled GPU (for example `[N/A]` utilization) is still unverified, and so is the per-MIG-device output.
+- MIG was not captured: no `p5.4xlarge` (H100) capacity was available, neither in ap-northeast-1c for 62 minutes nor in any of the 13 AZs of us-east-1, us-east-2 and us-west-2 for the following 60 minutes (2026-12-11). How `--query-gpu` reports a MIG-enabled GPU (for example `[N/A]` utilization) is still unverified, and so is the per-MIG-device output.
 
 ## Environment for Implementation & Verification
 
