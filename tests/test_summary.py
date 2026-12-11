@@ -165,3 +165,15 @@ def test_summary_short_file_fails_cleanly(tmp_path, content):
     assert "panic:" not in result.stderr
     assert "goroutine " not in result.stderr
     assert "Usage:" not in result.stderr
+
+
+def test_summary_invalid_disk_only_regex_fails_with_usage():
+    """A bad --disk-only value is a flag error: report it and print usage."""
+    result = run_perfmonger(
+        "summary", "--disk-only", "(", str(DATA_DIR / "busy100.pgr")
+    )
+    assert result.returncode != 0
+    assert "Error: invalid --disk-only regex" in result.stderr
+    assert "Usage:" in result.stderr
+    assert "panic:" not in result.stderr
+    assert result.stdout == ""

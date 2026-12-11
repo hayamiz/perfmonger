@@ -70,12 +70,13 @@ def test_play_truncated_file_fails_cleanly(tmp_path):
 
 
 def test_play_invalid_disk_only_regex_fails_cleanly():
-    """Should exit non-zero without output or panic for an invalid --disk-only regex."""
+    """Should exit non-zero and print usage for an invalid --disk-only regex."""
     result = run_perfmonger(
         "play", "--disk-only", "(", str(DATA_DIR / "busy100.pgr")
     )
     _assert_clean_failure(result)
-    assert "invalid --disk-only regex" in result.stderr
+    assert "Error: invalid --disk-only regex" in result.stderr
+    assert "Usage:" in result.stderr
     assert result.stdout == ""
 
 
