@@ -262,6 +262,11 @@ whether that suffices or record should also abort).
 - `power.draw` can exceed `power.limit` (93.32 W against 70 W in `*_ramp-stream.csv`). Do not validate or clamp it.
 - An unknown query field prints `Field "<name>" is not a valid field to query.` and exits 2. The stub can mimic this for the failure-path tests.
 - Use `*_ramp-stream.csv` (0 -> 100 -> 74 -> 0 % utilization) as the primary replay fixture. `*_load-stream.csv` stays at 100 % utilization.
+- Second driver and multi-GPU (g4dn.12xlarge / 4x Tesla T4, driver 570.133.20, `nvidia-smi_570.133.20_*`):
+  - The header row, the 10 columns and the number formats match driver 595, so one parser covers both.
+  - The interval floor is the same (10 ms requested -> 12 ms measured).
+  - Each tick prints one row per GPU in index order. The parser must group rows by `index` and must not treat each row as a new sample. `*_4gpu-load-stream.csv` has GPU 0 under load and GPUs 1-3 idle.
+- MIG was not captured: no `p5.4xlarge` (H100) capacity was available in ap-northeast-1c for 62 minutes. How `--query-gpu` reports a MIG-enabled GPU (for example `[N/A]` utilization) is still unverified, and so is the per-MIG-device output.
 
 ## Environment for Implementation & Verification
 

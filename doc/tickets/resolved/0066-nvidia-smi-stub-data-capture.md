@@ -244,10 +244,16 @@ Delivered (Scope deliverables 1 and 3; deliverable 2, the capture script, was al
   - `power.draw` can exceed `power.limit`.
   - An unknown field exits 2 with `Field "<name>" is not a valid field to query.`
 
-Not done (optional per Scope; open a new ticket if needed):
-- A second driver version.
-- Multi-GPU and MIG captures. A T4 has no MIG, and a multi-GPU instance costs more.
-- `[Not Supported]` values, which did not occur with the Tier 1 fields.
+Follow-up the same day (optional Scope items):
+- Second driver and multi-GPU, captured.
+  - Host: a `g4dn.12xlarge` (4x Tesla T4) from the 2025-06 AMI "Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.4.1 (Ubuntu 22.04) 20250623", with driver 570.133.20 and CUDA 12.8. It ran for about 7 minutes (10:23 to 10:30 UTC) at 5.28 USD per hour, and the user terminated it afterwards.
+  - Files: `spec/data/gpu/nvidia-smi_570.133.20_{version.txt,interval-probe.txt,4gpu-idle.csv,4gpu-with-header.csv,4gpu-na-sample.csv,4gpu-load-stream.csv}`.
+  - Results: the CSV format is identical to driver 595, and the interval floor is the same.
+- `tools/capture-nvidia-smi-fixtures.sh` was fixed for this run.
+  - The interval probe, the driver query and the idle check read GPU 0 only (`-i 0`). Before, a multi-GPU host printed one row per GPU on each tick, which made the probe's median delta about 0 ms.
+  - The idle snapshot is now taken before `--load` starts the load.
+- MIG, not captured. `p5.4xlarge` (1x H100, the cheapest MIG-capable type in Tokyo) returned InsufficientInstanceCapacity in ap-northeast-1c on all 31 attempts over 62 minutes (10:23-11:25 UTC). The user had set a one-hour limit, so the attempt was abandoned. #0057 notes the MIG behavior as unverified.
+- Not attempted: `[Not Supported]` values, which do not occur with the Tier 1 fields on a T4.
 
 Review: no code changed, so no evaluator was run. The checksums of the bundle on the instance and of the local copy were compared and matched (sha256 prefix 02e9fc5dde975b3a).
 
