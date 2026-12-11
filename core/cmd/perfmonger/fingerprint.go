@@ -3,9 +3,11 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"io/ioutil"
 	"os"
 	"os/exec"
@@ -120,7 +122,13 @@ func (f *fingerprintCommand) doWithMessage(message string, fn func()) {
 func (f *fingerprintCommand) readFile(src string) ([]byte, error) {
 	content, err := ioutil.ReadFile(src)
 	if err != nil {
-		f.errors = append(f.errors, err)
+		// Missing or unreadable files are expected on many systems (for
+		// example /proc/mdstat without the md module, or /etc files of other
+		// distributions), so they are returned to the caller but not recorded
+		// as failures of the whole step.
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+			f.errors = append(f.errors, err)
+		}
 		return nil, err
 	}
 	return content, nil

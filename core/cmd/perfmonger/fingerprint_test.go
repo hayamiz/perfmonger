@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -33,4 +35,57 @@ func TestRunCommandSucceeds(t *testing.T) {
 		t.Errorf("expected no recorded errors for a successful command, got %d", len(f.errors))
 	}
 	_ = output
+}
+
+func TestReadFileMissingIsNotRecorded(t *testing.T) {
+	f := &fingerprintCommand{errors: []error{}}
+	_, err := f.readFile(filepath.Join(t.TempDir(), "does-not-exist"))
+	if err == nil {
+		t.Fatal("expected an error for a missing file")
+	}
+	if len(f.errors) != 0 {
+		t.Errorf("a missing file must not be recorded, got %v", f.errors)
+	}
+}
+
+func TestReadFilePermissionDeniedIsNotRecorded(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read files regardless of mode")
+	}
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte("x"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	f := &fingerprintCommand{errors: []error{}}
+	_, err := f.readFile(path)
+	if err == nil {
+		t.Fatal("expected a permission error")
+	}
+	if len(f.errors) != 0 {
+		t.Errorf("a permission error must not be recorded, got %v", f.errors)
+	}
+}
+
+func TestReadFileOtherErrorsAreRecorded(t *testing.T) {
+	f := &fingerprintCommand{errors: []error{}}
+	// Reading a directory fails with EISDIR, which is a real failure.
+	_, err := f.readFile(t.TempDir())
+	if err == nil {
+		t.Fatal("expected an error when reading a directory")
+	}
+	if len(f.errors) != 1 {
+		t.Errorf("expected 1 recorded error, got %d", len(f.errors))
+	}
+}
+
+func TestReadFileSuccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ok")
+	if err := os.WriteFile(path, []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fingerprintCommand{errors: []error{}}
+	content, err := f.readFile(path)
+	if err != nil || string(content) != "hello" || len(f.errors) != 0 {
+		t.Errorf("unexpected result: %q, %v, %v", content, err, f.errors)
+	}
 }
