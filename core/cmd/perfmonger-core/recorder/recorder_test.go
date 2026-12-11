@@ -375,6 +375,50 @@ func TestRunDirectSetupErrorOnUncreatableOutput(t *testing.T) {
 	}
 }
 
+// TestRunDirectSetupErrorOnPlayerStartFailure is a regression test for the
+// bug where a player that could not be started made RunDirect fall back to
+// writing raw gob to stdout and report success. It must instead return a
+// *SetupError before anything is written to stdout.
+func TestRunDirectSetupErrorOnPlayerStartFailure(t *testing.T) {
+	origStdout := os.Stdout
+	r, w, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatalf("os.Pipe: %v", pipeErr)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = origStdout }()
+
+	option := NewRecorderOption()
+	option.Output = "-"
+	option.PlayerBin = path.Join(t.TempDir(), "no-such-player")
+	option.Timeout = 10 * time.Millisecond
+	option.Interval = 5 * time.Millisecond
+	option.NoIntervalBackoff = true
+	option.NoIntr = true
+
+	err := RunDirect(option)
+
+	os.Stdout = origStdout
+	w.Close()
+	written, _ := io.ReadAll(r)
+	r.Close()
+
+	if err == nil {
+		t.Fatalf("RunDirect returned nil for an unstartable player; expected a setup error")
+	}
+	var setupErr *SetupError
+	if !errors.As(err, &setupErr) {
+		t.Fatalf("RunDirect error is not a *SetupError: got %T (%v)", err, err)
+	}
+	var collErr *CollectionError
+	if errors.As(err, &collErr) {
+		t.Fatalf("setup failure was misclassified as a *CollectionError: %v", err)
+	}
+	if len(written) != 0 {
+		t.Fatalf("%d bytes were written to stdout despite the setup error", len(written))
+	}
+}
+
 // TestRunDirectNormalPathReturnsNil verifies that the normal recording path
 // (short timeout, output to a real file) completes without panicking, returns a
 // nil error, and leaves a non-empty file on disk (the data has been flushed and

@@ -704,20 +704,14 @@ func RunDirect(option *RecorderOption) error {
 		player_cmd = exec.Command(option.PlayerBin, playerArgs...)
 		player_stdin, player_stdout, err = setupPlayerPipes(execCmdPipeSource{cmd: player_cmd})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to set up pipes of %s\n", option.PlayerBin)
-			player_cmd = nil
-			player_stdin = nil
-			player_stdout = nil
+			// setupPlayerPipes has already released any pipe it opened.
+			return &SetupError{Err: fmt.Errorf("failed to set up pipes of player %s: %w", option.PlayerBin, err)}
 		}
 
-		if player_cmd != nil {
-			err = player_cmd.Start()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Failed to start %s\n", option.PlayerBin)
-				player_cmd = nil
-				player_stdin = nil
-				player_stdout = nil
-			}
+		if err = player_cmd.Start(); err != nil {
+			// A failed Start closes the pipe descriptors it was given, so
+			// nothing needs releasing here.
+			return &SetupError{Err: fmt.Errorf("failed to start player %s: %w", option.PlayerBin, err)}
 		}
 
 		if player_stdout != nil {
