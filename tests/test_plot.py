@@ -97,3 +97,22 @@ def test_plot_disk_only_option(tmp_path):
     # Column 3 is write IOPS
     total_write_iops = float(total_data_lines[0].split()[2])
     assert total_write_iops == pytest.approx(0.01, abs=1.67)
+
+
+@pytest.mark.timeout(30)
+def test_plot_truncated_file_fails_cleanly(tmp_path):
+    """Should exit non-zero without a Go panic trace for a truncated log.
+
+    The failure happens in the data formatter before gnuplot is started, so
+    this test does not need gnuplot.
+    """
+    data = (DATA_DIR / "busy100.pgr").read_bytes()
+    truncated = tmp_path / "truncated.pgr"
+    truncated.write_bytes(data[:-20])
+    result = run_perfmonger(
+        "plot", str(truncated), "-o", str(tmp_path), cwd=str(tmp_path), timeout=30,
+    )
+    assert result.returncode != 0
+    assert "panic:" not in result.stderr
+    assert "goroutine " not in result.stderr
+    assert "Error:" in result.stderr
