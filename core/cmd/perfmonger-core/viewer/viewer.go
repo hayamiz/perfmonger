@@ -22,15 +22,31 @@ func Run(args []string) {
 
 	setupKeybind(g)
 
-	go func() {
-		for {
-			time.Sleep(1 * time.Second)
-			g.Update(layout)
-		}
-	}()
+	// Stop the refresh goroutine when MainLoop returns. Deferred after
+	// g.Close, so it runs first.
+	done := make(chan struct{})
+	defer close(done)
+	go runPeriodic(done, 1*time.Second, func() {
+		g.Update(layout)
+	})
 
 	if err := g.MainLoop(); err != nil && err != gocui.ErrQuit {
 		log.Panicln(err)
+	}
+}
+
+// runPeriodic calls tick every interval until done is closed.
+func runPeriodic(done <-chan struct{}, interval time.Duration, tick func()) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			tick()
+		}
 	}
 }
 
