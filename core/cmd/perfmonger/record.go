@@ -174,13 +174,45 @@ func (cmd *recordCommand) killSession() error {
 		return fmt.Errorf("failed to stop session PID=%d", pid)
 	}
 
-	// Clean up session file
-	sf, err := sessionFilePath()
-	if err == nil {
-		os.Remove(sf)
-	}
+	// Clean up session file (re-validated under the lock)
+	removeStaleSessionFile(pid)
 
 	return nil
+}
+
+// removeStaleSessionFile removes the session file only if, while holding the
+// same exclusive lock that recorder.WriteSessionFile takes, it still contains
+// deadPID and that process is still gone. This prevents deleting a session
+// file written by a recorder that started after deadPID was observed dead.
+// If the lock cannot be taken, nothing is removed; a later call cleans up.
+func removeStaleSessionFile(deadPID int) {
+	sf, err := sessionFilePath()
+	if err != nil {
+		return
+	}
+
+	fd, err := syscall.Open(lockFilePath(), syscall.O_RDONLY|syscall.O_CREAT, 0644)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(fd)
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+		return
+	}
+	defer syscall.Flock(fd, syscall.LOCK_UN)
+
+	data, err := os.ReadFile(sf)
+	if err != nil {
+		return
+	}
+	currentPID, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || currentPID != deadPID {
+		return
+	}
+	if syscall.Kill(deadPID, 0) == nil {
+		return
+	}
+	os.Remove(sf)
 }
 
 // showStatus shows status of running session (Ruby-compatible)
@@ -245,14 +277,7 @@ func (cmd *recordCommand) getRunningSessionPID() int {
 	// Check if the process is actually alive
 	if err := syscall.Kill(pid, 0); err != nil {
 		// Process is dead — clean up stale session file
-		lf := lockFilePath()
-		fd, err := syscall.Open(lf, syscall.O_RDONLY|syscall.O_CREAT, 0644)
-		if err == nil {
-			syscall.Flock(fd, syscall.LOCK_EX)
-			os.Remove(sf)
-			syscall.Flock(fd, syscall.LOCK_UN)
-			syscall.Close(fd)
-		}
+		removeStaleSessionFile(pid)
 		return 0
 	}
 

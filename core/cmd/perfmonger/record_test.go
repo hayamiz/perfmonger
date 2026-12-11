@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -137,5 +140,79 @@ func TestNewRecordCommand(t *testing.T) {
 		if cmd.Flags().ShorthandLookup(s) == nil {
 			t.Errorf("expected short flag %q to be defined", s)
 		}
+	}
+}
+
+// deadPID starts a short-lived child process, waits for it to exit, and
+// returns its PID, which is then reliably not alive.
+func deadPID(t *testing.T) int {
+	t.Helper()
+	child := exec.Command("true")
+	if err := child.Run(); err != nil {
+		t.Fatalf("failed to run short-lived child: %v", err)
+	}
+	return child.ProcessState.Pid()
+}
+
+func TestRemoveStaleSessionFileRemovesDeadPID(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	sf, err := sessionFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := deadPID(t)
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", dead)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	removeStaleSessionFile(dead)
+
+	if _, err := os.Stat(sf); !os.IsNotExist(err) {
+		t.Errorf("session file holding dead PID should be removed, stat err = %v", err)
+	}
+}
+
+func TestRemoveStaleSessionFileKeepsDifferentPID(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	sf, err := sessionFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := deadPID(t)
+	// A fresh recorder wrote its own (live) PID after the dead one was read.
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	removeStaleSessionFile(dead)
+
+	if _, err := os.Stat(sf); err != nil {
+		t.Errorf("session file holding a different PID must survive: %v", err)
+	}
+}
+
+func TestRemoveStaleSessionFileMissingFile(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	// Must not panic or create the session file.
+	removeStaleSessionFile(deadPID(t))
+	sf, _ := sessionFilePath()
+	if _, err := os.Stat(sf); !os.IsNotExist(err) {
+		t.Errorf("session file should not exist, stat err = %v", err)
+	}
+}
+
+func TestRemoveStaleSessionFileKeepsAliveProcess(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	sf, _ := sessionFilePath()
+	pid := os.Getpid()
+	if err := os.WriteFile(sf, []byte(fmt.Sprintf("%d\n", pid)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The process is still alive, so the file must not be removed.
+	removeStaleSessionFile(pid)
+
+	if _, err := os.Stat(sf); err != nil {
+		t.Errorf("session file of a live process must survive: %v", err)
 	}
 }
