@@ -545,9 +545,9 @@ func (e execCmdPipeSource) StdoutPipe() (io.ReadCloser, error) {
 
 // setupPlayerPipes acquires the player subprocess's stdin and stdout pipes. On
 // any failure it returns (nil, nil, err) after releasing pipes already acquired,
-// so the caller can fall back without leaking file descriptors. In particular,
-// if StdoutPipe() fails after StdinPipe() succeeded, the stdin pipe is closed
-// before being abandoned.
+// so the caller can report the failure without leaking file descriptors. In
+// particular, if StdoutPipe() fails after StdinPipe() succeeded, the stdin pipe
+// is closed before being abandoned.
 func setupPlayerPipes(cmd playerPipeSource) (io.WriteCloser, io.ReadCloser, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -714,12 +714,11 @@ func RunDirect(option *RecorderOption) error {
 			return &SetupError{Err: fmt.Errorf("failed to start player %s: %w", option.PlayerBin, err)}
 		}
 
-		if player_stdout != nil {
-			// read stdout of player and write to stdout. The returned
-			// WaitGroup is joined after player_cmd.Wait() so that all
-			// buffered player output is flushed before RunDirect returns.
-			player_drain_wg = startPlayerDrain(player_stdout, os.Stdout)
-		}
+		// Read stdout of player and write to stdout. The returned
+		// WaitGroup is joined after player_cmd.Wait() so that all
+		// buffered player output is flushed before RunDirect returns.
+		// player_stdout is non-nil here because setupPlayerPipes succeeded.
+		player_drain_wg = startPlayerDrain(player_stdout, os.Stdout)
 	}
 
 	if option.Output == "-" {
