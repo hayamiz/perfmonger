@@ -3,13 +3,19 @@ package player
 import (
 	"bufio"
 	"bytes"
+	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
+
+	ss "github.com/hayamiz/perfmonger/core/internal/perfmonger"
 )
 
 const sampleLog = "../../../../spec/data/busy100.pgr"
@@ -129,5 +135,108 @@ func TestRunWithOptionReturnsError(t *testing.T) {
 	opt.Logfile = filepath.Join(t.TempDir(), "missing.pgr")
 	if err := RunWithOption(opt); err == nil {
 		t.Error("expected an error")
+	}
+}
+
+// writeShiftedLog re-encodes the sample log with every record time moved by
+// shift, so that two logs have different first-record baselines.
+func writeShiftedLog(t *testing.T, shift time.Duration) string {
+	t.Helper()
+	f, err := os.Open(sampleLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r := ss.NewPerfmongerLogReader(f)
+	dec := gob.NewDecoder(r)
+
+	path := filepath.Join(t.TempDir(), "shifted.pgr")
+	outFile, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outFile.Close()
+	enc := gob.NewEncoder(outFile)
+
+	var cheader ss.CommonHeader
+	var pheader ss.PlatformHeader
+	if err := dec.Decode(&cheader); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(&pheader); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(&cheader); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(&pheader); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var rec ss.StatRecord
+		if err := dec.Decode(&rec); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		rec.Time = rec.Time.Add(shift)
+		if err := enc.Encode(&rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func firstElapsedTime(t *testing.T, output string) float64 {
+	t.Helper()
+	line, _, _ := strings.Cut(output, "\n")
+	var rec struct {
+		ElapsedTime float64 `json:"elapsed_time"`
+	}
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		t.Fatalf("invalid JSON line %q: %v", line, err)
+	}
+	return rec.ElapsedTime
+}
+
+// TestRunDirectConcurrentCallsKeepOwnBaseline checks that the elapsed_time
+// baseline is per call. Run with -race: a shared baseline is a data race and
+// makes the shifted log report an elapsed_time of about an hour.
+func TestRunDirectConcurrentCallsKeepOwnBaseline(t *testing.T) {
+	logs := []string{sampleLog, writeShiftedLog(t, time.Hour), writeShiftedLog(t, 2*time.Hour)}
+
+	var want float64
+	{
+		opt := NewPlayerOption()
+		opt.Logfile = sampleLog
+		var out bytes.Buffer
+		if err := runDirect(opt, &out); err != nil {
+			t.Fatal(err)
+		}
+		want = firstElapsedTime(t, out.String())
+	}
+
+	for round := 0; round < 20; round++ {
+		outputs := make([]bytes.Buffer, len(logs))
+		errs := make([]error, len(logs))
+		var wg sync.WaitGroup
+		for i := range logs {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				opt := NewPlayerOption()
+				opt.Logfile = logs[i]
+				errs[i] = runDirect(opt, &outputs[i])
+			}(i)
+		}
+		wg.Wait()
+		for i := range logs {
+			if errs[i] != nil {
+				t.Fatalf("log %d: %v", i, errs[i])
+			}
+			if got := firstElapsedTime(t, outputs[i].String()); got != want {
+				t.Fatalf("round %d log %d: first elapsed_time = %v, want %v", round, i, got, want)
+			}
+		}
 	}
 }

@@ -25,8 +25,6 @@ type PlayerOption struct {
 	DiskOnlyRegex *regexp.Regexp
 }
 
-var init_rec ss.StatRecord
-
 func showCpuStat(printer *projson.JsonPrinter, prev_rec *ss.StatRecord, cur_rec *ss.StatRecord) error {
 	cusage, err := ss.GetCpuUsage(prev_rec.Cpu, cur_rec.Cpu)
 	if err != nil {
@@ -103,7 +101,9 @@ func showMemStat(printer *projson.JsonPrinter, cur_rec *ss.StatRecord) error {
 	return nil
 }
 
-func showStat(printer *projson.JsonPrinter, prev_rec *ss.StatRecord, cur_rec *ss.StatRecord,
+// showStat renders cur_rec as one JSON object. init_rec is the first record of
+// the log and is the baseline for elapsed_time.
+func showStat(printer *projson.JsonPrinter, init_rec *ss.StatRecord, prev_rec *ss.StatRecord, cur_rec *ss.StatRecord,
 	disk_only_regex *regexp.Regexp, option *PlayerOption) error {
 
 	printer.Reset()
@@ -291,7 +291,7 @@ func runDirect(option *PlayerOption, stdout io.Writer) error {
 	} else if err != nil {
 		return fmt.Errorf("decode first record: %w", err)
 	}
-	init_rec = records[curr]
+	init_rec := records[curr]
 	curr ^= 1
 
 	printer := projson.NewPrinter()
@@ -306,7 +306,7 @@ func runDirect(option *PlayerOption, stdout io.Writer) error {
 			return fmt.Errorf("decode record: %w", err)
 		}
 
-		err = showStat(printer, prev_rec, cur_rec, option.DiskOnlyRegex, option)
+		err = showStat(printer, &init_rec, prev_rec, cur_rec, option.DiskOnlyRegex, option)
 		if err != nil {
 			printer.Reset()
 			fmt.Fprintln(os.Stderr, "skip by err")
