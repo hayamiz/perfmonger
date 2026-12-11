@@ -146,6 +146,28 @@ func TestRunInvalidDiskOnlyRegexReturnsError(t *testing.T) {
 	}
 }
 
+func TestRunDirectShortLogReturnsError(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"empty":    {},
+		"one byte": {0x00},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "short.pgr")
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			opt := NewPlayerOption()
+			opt.Logfile = path
+
+			var out bytes.Buffer
+			err := runDirect(opt, &out)
+			if !errors.Is(err, ss.ErrEmptyLog) {
+				t.Fatalf("err = %v; want ErrEmptyLog", err)
+			}
+		})
+	}
+}
+
 func TestRunDirectInvalidDiskOnlyReturnsError(t *testing.T) {
 	opt := NewPlayerOption()
 	opt.Logfile = sampleLog
@@ -240,7 +262,10 @@ func writeShiftedLog(t *testing.T, shift time.Duration) string {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	r := ss.NewPerfmongerLogReader(f)
+	r, err := ss.NewPerfmongerLogReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r.Close()
 	dec := gob.NewDecoder(r)
 

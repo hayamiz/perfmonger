@@ -1,6 +1,8 @@
 """Tests for the play subcommand (play_spec.rb equivalent)."""
 
 import json
+
+import pytest
 from pathlib import Path
 from conftest import run_perfmonger, DATA_DIR
 
@@ -102,3 +104,36 @@ def test_play_disk_only_without_match_shows_no_devices():
     assert len(devices) == 3
     assert all(d == [] for d in devices)
     assert "sda" not in result.stdout
+
+
+def _assert_clean_runtime_error(result):
+    """Assert a clean `Error:` line: no panic and no cobra usage text."""
+    assert result.returncode != 0
+    assert "Error:" in result.stderr
+    assert "panic:" not in result.stderr
+    assert "goroutine " not in result.stderr
+    assert "Usage:" not in result.stderr
+
+
+@pytest.mark.parametrize("content", [b"", b"\x00"], ids=["empty", "one-byte"])
+def test_play_short_file_fails_cleanly(tmp_path, content):
+    """Should report a clean error for a 0-byte or 1-byte log file."""
+    short = tmp_path / "short.pgr"
+    short.write_bytes(content)
+    result = run_perfmonger("play", str(short))
+    _assert_clean_runtime_error(result)
+
+
+def test_play_runtime_error_omits_usage(tmp_path):
+    """Should not print usage text for a runtime error such as a bad log."""
+    garbage = tmp_path / "garbage.pgr"
+    garbage.write_text("this is not a gob stream\n" * 20)
+    result = run_perfmonger("play", str(garbage))
+    _assert_clean_runtime_error(result)
+
+
+def test_play_flag_error_prints_usage():
+    """Should still print usage for an unknown flag."""
+    result = run_perfmonger("play", "--bogus")
+    assert result.returncode != 0
+    assert "Usage:" in result.stderr

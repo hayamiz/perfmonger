@@ -65,6 +65,10 @@ func newPlayCommand() *cobra.Command {
 			return playCmd.validateAndSetLogfile(args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Flag and argument errors were already reported (with usage)
+			// by cobra. Failures from here on are runtime errors, so do
+			// not print usage for them.
+			cmd.SilenceUsage = true
 			// Direct execution - no additional validation needed
 			return playCmd.run()
 		},

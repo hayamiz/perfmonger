@@ -6,6 +6,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -44,7 +45,10 @@ func TestLogReaderIsCloseable(t *testing.T) {
 		"gzip":  gzipGobStream(t),
 		"plain": func() []byte { var b bytes.Buffer; _ = gob.NewEncoder(&b).Encode("x"); return b.Bytes() }(),
 	} {
-		var r io.ReadCloser = NewPerfmongerLogReader(bytes.NewReader(data))
+		r, err := NewPerfmongerLogReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if err := r.Close(); err != nil {
 			t.Errorf("%s: Close() = %v", name, err)
 		}
@@ -52,12 +56,15 @@ func TestLogReaderIsCloseable(t *testing.T) {
 }
 
 func TestLogReaderValidGzipEndsWithEOF(t *testing.T) {
-	r := NewPerfmongerLogReader(bytes.NewReader(gzipGobStream(t)))
+	r, err := NewPerfmongerLogReader(bytes.NewReader(gzipGobStream(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r.Close()
 
-	n, err := decodeAll(r)
-	if err != io.EOF || n != 3 {
-		t.Fatalf("decoded %d values, err = %v; want 3 values and io.EOF", n, err)
+	n, derr := decodeAll(r)
+	if derr != io.EOF || n != 3 {
+		t.Fatalf("decoded %d values, err = %v; want 3 values and io.EOF", n, derr)
 	}
 }
 
@@ -74,10 +81,13 @@ func TestLogReaderCorruptGzipTrailerIsNotEOF(t *testing.T) {
 			data := gzipGobStream(t)
 			data[len(data)-offsetFromEnd] ^= 0xff
 
-			r := NewPerfmongerLogReader(bytes.NewReader(data))
+			r, err := NewPerfmongerLogReader(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer r.Close()
 
-			_, err := decodeAll(r)
+			_, err = decodeAll(r)
 			if err == nil || err == io.EOF {
 				t.Fatalf("err = %v; want a non-EOF error for a corrupt trailer", err)
 			}
@@ -85,5 +95,65 @@ func TestLogReaderCorruptGzipTrailerIsNotEOF(t *testing.T) {
 				t.Errorf("err = %v; want gzip.ErrChecksum", err)
 			}
 		})
+	}
+}
+
+func TestNewPerfmongerLogReaderShortInput(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"empty":    {},
+		"one byte": {0x1f},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var r io.ReadCloser
+			var err error
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						t.Fatalf("NewPerfmongerLogReader panicked: %v", p)
+					}
+				}()
+				r, err = NewPerfmongerLogReader(bytes.NewReader(data))
+			}()
+			if !errors.Is(err, ErrEmptyLog) {
+				t.Fatalf("err = %v; want ErrEmptyLog", err)
+			}
+			if r != nil {
+				t.Errorf("reader = %v; want nil on error", r)
+			}
+		})
+	}
+}
+
+func TestNewPerfmongerLogReaderBadGzipHeader(t *testing.T) {
+	// gzip magic number followed by nothing: the gzip header is incomplete.
+	r, err := NewPerfmongerLogReader(bytes.NewReader([]byte{0x1f, 0x8b}))
+	if err == nil {
+		r.Close()
+		t.Fatal("expected an error for a bad gzip header, got nil")
+	}
+	if errors.Is(err, ErrEmptyLog) {
+		t.Errorf("err = %v; a bad gzip header is not ErrEmptyLog", err)
+	}
+	if !strings.Contains(err.Error(), "gzip") {
+		t.Errorf("err = %v; want it to mention gzip", err)
+	}
+}
+
+func TestNewPerfmongerLogReaderValidPlain(t *testing.T) {
+	var b bytes.Buffer
+	enc := gob.NewEncoder(&b)
+	for _, s := range []string{"alpha", "beta"} {
+		if err := enc.Encode(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := NewPerfmongerLogReader(bytes.NewReader(b.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	n, derr := decodeAll(r)
+	if derr != io.EOF || n != 2 {
+		t.Fatalf("decoded %d values, err = %v; want 2 values and io.EOF", n, derr)
 	}
 }

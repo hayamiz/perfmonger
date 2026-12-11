@@ -149,3 +149,19 @@ def test_summary_pager_nonexistent_with_pipe_still_works():
     assert "performance summary" in result.stdout
     # Pager branch is skipped because stdout is not a TTY, so no warning.
     assert "Warning: failed to start pager" not in result.stderr
+
+
+@pytest.mark.parametrize("content", [b"", b"\x00"], ids=["empty", "one-byte"])
+def test_summary_short_file_fails_cleanly(tmp_path, content):
+    """Should report a clean error for a 0-byte or 1-byte log file."""
+    short = tmp_path / "short.pgr"
+    short.write_bytes(content)
+    args = ["summary", str(short)]
+    if "summary" == "plot":
+        args += ["-o", str(tmp_path)]
+    result = run_perfmonger(*args, cwd=str(tmp_path))
+    assert result.returncode != 0
+    assert "Error:" in result.stderr
+    assert "panic:" not in result.stderr
+    assert "goroutine " not in result.stderr
+    assert "Usage:" not in result.stderr

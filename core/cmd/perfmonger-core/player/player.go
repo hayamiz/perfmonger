@@ -263,7 +263,10 @@ func runDirect(option *PlayerOption, stdout io.Writer) error {
 		in = f
 		defer f.Close()
 	}
-	input_reader := ss.NewPerfmongerLogReader(in)
+	input_reader, err := ss.NewPerfmongerLogReader(in)
+	if err != nil {
+		return fmt.Errorf("read log: %w", err)
+	}
 	defer input_reader.Close()
 	dec := gob.NewDecoder(input_reader)
 
@@ -273,8 +276,6 @@ func runDirect(option *PlayerOption, stdout io.Writer) error {
 	var pheader ss.PlatformHeader
 	var records = make([]ss.StatRecord, 2)
 	curr := 0
-
-	var err error
 
 	err = dec.Decode(&cheader)
 	if err == io.EOF {
