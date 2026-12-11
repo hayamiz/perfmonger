@@ -1,3 +1,42 @@
+## 2026-12-11: PerfMonger 1.2.1
+  * Bugfix
+    * [record] subcommand:
+      * --kill and --status now reject a session file whose PID is zero,
+        negative or larger than the 32-bit PID range. Before, such a file
+        could make --kill send SIGINT to every process of the user (#0069).
+      * A stale session file is removed under the session lock, so a
+        recorder starting at the same moment no longer loses its session
+        file (#0016).
+      * A /proc/stat line with an out-of-range CPU number is skipped
+        instead of crashing the recorder (#0038).
+    * [live] subcommand:
+      * Exit with status 1 when the internal player cannot be started,
+        instead of writing raw binary records to stdout (#0028).
+    * [play] subcommand:
+      * --disk-only was ignored. It now filters the disks, and an invalid
+        regular expression is reported as a flag error (#0070).
+    * [play], [summary] and [plot] subcommands:
+      * An empty, truncated or corrupted log file makes them print
+        "Error: ..." and exit with status 1 instead of panicking. [play]
+        used to exit 0 on some of these failures. A gzip log with a
+        corrupted trailer is now reported as an error (#0018, #0019, #0020,
+        #0049).
+      * [plot] removes its temporary files when plotting fails (#0050).
+    * [play], [summary], [plot] and [live] no longer print the usage text
+      for runtime errors. Flag and argument errors still print it (#0018,
+      #0028).
+    * [fingerprint] subcommand:
+      * Absent optional files and commands no longer mark a step as failed
+        (#0033, #0072).
+  * Changes
+    * Go API of the perfmonger-core packages: player.RunDirect,
+      RunWithOption and Run, and plotformatter.RunDirect return errors
+      instead of panicking. Concurrent player.RunDirect calls keep their
+      own elapsed_time baseline (#0020, #0043, #0049). The viewer stops its
+      refresh goroutine when MainLoop returns (#0054).
+    * make build always runs go build, so tests never use a stale binary
+      (#0073).
+
 ## 2026-11-21: PerfMonger 1.2.0
   * New features
     * [system-update] subcommand (new):
